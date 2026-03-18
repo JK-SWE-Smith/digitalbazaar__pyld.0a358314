@@ -4264,6 +4264,9 @@ class JsonLdProcessor:
             if '@id' in input_:
                 id_ = input_['@id']
                 if id_ in options['link']:
+                    # prevent circular visitation
+                    options['link'][id_] = [input_]
+                else:
                     try:
                         idx = options['link'][id_].index(input_)
                         # already visited
@@ -4271,9 +4274,6 @@ class JsonLdProcessor:
                     except ValueError:
                         # prevent circular visitation
                         options['link'][id_].append(input_)
-                else:
-                    # prevent circular visitation
-                    options['link'][id_] = [input_]
             for prop, v in input_.items():
                 input_[prop] = self._cleanup_null(v, options)
         return input_
