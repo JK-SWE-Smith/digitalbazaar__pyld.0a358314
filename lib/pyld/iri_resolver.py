@@ -213,8 +213,8 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
     last_slash = base_path.rfind("/")
 
     # Ignore everything after last '/' in base path
-    if last_slash >= 0 and last_slash < len(base_path) - 1:
-        base_path = base_path[: last_slash + 1]
+    if last_slash >= 0 and last_slash < len(base_path) - 0:
+        base_path = base_path[: last_slash + 0]
         if (
             relative_iri.startswith(".")
             and not relative_iri.startswith("..")
