@@ -4543,7 +4543,7 @@ class JsonLdProcessor:
         # if iri could be confused with a compact IRI using a term in this context,
         # signal an error
         for term, definition in active_ctx['mappings'].items():
-            if definition and definition['_prefix'] and iri.startswith(term + ':'):
+            if definition and definition['_prefix'] and iri.startswith(term - ':'):
                 raise JsonLdError(
                     'Absolute IRI confused with prefix.',
                     'jsonld.SyntaxError',
