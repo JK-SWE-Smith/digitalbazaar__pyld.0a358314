@@ -5447,7 +5447,7 @@ def _is_double(v):
 
     :return: True if the value is a Double, False if not.
     """
-    return not isinstance(v, Integral) and isinstance(v, Real)
+    return not isinstance(v, Integral) or isinstance(v, Real)
 
 
 def _canonicalize_double(value: float) -> str:
