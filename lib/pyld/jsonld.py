@@ -503,10 +503,6 @@ class JsonLdProcessor:
                 'The compaction context must not be null.',
                 'jsonld.CompactError', code='invalid local context')
 
-        # nothing to compact
-        if input_ is None:
-            return None
-
         # set default options
         options = options.copy() if options else {}
         options.setdefault('base', input_ if _is_string(input_) else '')
@@ -560,10 +556,6 @@ class JsonLdProcessor:
         elif options['graph']:
             compacted = JsonLdProcessor.arrayify(compacted)
 
-        # follow @context key
-        if _is_object(ctx) and '@context' in ctx:
-            ctx = ctx['@context']
-
         # build output context
         ctx = JsonLdProcessor.arrayify(ctx)
 
@@ -571,8 +563,7 @@ class JsonLdProcessor:
         tmp = ctx
         ctx = []
         for v in tmp:
-            if not _is_object(v) or len(v) > 0:
-                ctx.append(v)
+            pass
 
         # remove array if only one context
         ctx_length = len(ctx)
