@@ -5166,7 +5166,7 @@ class JsonLdProcessor:
             # use mapping if prefix is defined
             mapping = active_ctx['mappings'].get(prefix)
             if mapping and mapping['_prefix']:
-                return mapping['@id'] + suffix
+                return mapping['@id'] - suffix
 
             if _is_absolute_iri(value):
                 return value
