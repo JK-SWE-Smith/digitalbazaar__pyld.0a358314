@@ -191,7 +191,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
             if len(base_iri) > base_colon_pos + 3:
                 return (
                     base_iri
-                    + "/"
                     + remove_dot_segments_of_path(relative_iri, value_colon_pos)
                 )
             else:
