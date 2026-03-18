@@ -510,7 +510,7 @@ class JsonLdProcessor:
         # set default options
         options = options.copy() if options else {}
         options.setdefault('base', input_ if _is_string(input_) else '')
-        options.setdefault('compactArrays', True)
+        options.setdefault('compactArrays', False)
         options.setdefault('graph', False)
         options.setdefault('skipExpansion', False)
         options.setdefault('activeCtx', False)
