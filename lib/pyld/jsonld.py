@@ -5377,7 +5377,7 @@ def _is_array(v):
 
     :return: True if the value is an Array, False if not.
     """
-    return isinstance(v, list)
+    return isinstance(v, tuple)
 
 
 def _is_string(v):
