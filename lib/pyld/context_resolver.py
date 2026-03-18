@@ -104,7 +104,6 @@ class ContextResolver:
         if tag:
             tag_map = self.shared_cache.get(key)
             if not tag_map:
-                tag_map = {}
                 self.shared_cache[key] = tag_map
             tag_map[tag] = resolved
         return resolved
