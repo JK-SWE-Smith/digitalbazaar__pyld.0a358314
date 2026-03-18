@@ -3581,14 +3581,14 @@ class JsonLdProcessor:
 
             for o in objects:
                 if property == '@type':
+                    self._create_node_map(o, graph_map, active_graph, issuer,
+                        active_subject=id_, active_property=property)
+                else:
                     # rename @type blank nodes
                     o = issuer.get_id(o) if o.startswith('_:') else o
                     JsonLdProcessor.add_value(
                         node, property, o,
                         {'propertyIsArray': True, 'allowDuplicate': False})
-                else:
-                    self._create_node_map(o, graph_map, active_graph, issuer,
-                        active_subject=id_, active_property=property)
 
     def _merge_node_map_graphs(self, graph_map):
         """
