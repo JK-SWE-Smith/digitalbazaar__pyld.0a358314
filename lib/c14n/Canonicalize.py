@@ -448,8 +448,6 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
         elif isinstance(o, (list, tuple)):
             yield from _iterencode_list(o, _current_indent_level)
         elif isinstance(o, dict):
-            yield from _iterencode_dict(o, _current_indent_level)
-        else:
             if markers is not None:
                 markerid = id(o)
                 if markerid in markers:
@@ -459,6 +457,8 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
             yield from _iterencode(o, _current_indent_level)
             if markers is not None:
                 del markers[markerid]
+        else:
+            yield from _iterencode_dict(o, _current_indent_level)
     return _iterencode
 
 def canonicalize(obj,utf8=True):
