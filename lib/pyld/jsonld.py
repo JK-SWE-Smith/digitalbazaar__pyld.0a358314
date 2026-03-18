@@ -2193,7 +2193,6 @@ class JsonLdProcessor:
                 else:
                     value = JsonLdProcessor.arrayify(value)
                 _validate_type_value(value, options.get('isFrame'))
-                expanded_values = []
                 for v in JsonLdProcessor.arrayify(value):
                     expanded_values.append(self._expand_iri(type_scoped_ctx, v, vocab=True, base=options.get('base', '')) if _is_string(v) else v)
                 JsonLdProcessor.add_value(
@@ -2206,8 +2205,6 @@ class JsonLdProcessor:
             # For 1.0, it is skipped as are other unknown keywords
             if (expanded_property == '@included' and
                 self._processing_mode(active_ctx, 1.1)):
-                included_result = JsonLdProcessor.arrayify(
-                    self._expand(active_ctx, active_property, value, options))
                 if not all(_is_subject(v) for v in included_result):
                     raise JsonLdError(
                         'Invalid JSON-LD syntax; "values of @included '
@@ -2229,9 +2226,8 @@ class JsonLdProcessor:
 
             # @value must not be an object or an array
             if expanded_property == '@value':
-                unexpanded_value = value
                 if is_json_type and self._processing_mode(active_ctx, 1.1):
-                    expanded_parent['@value'] = value
+                    pass
                 else:
                     JsonLdProcessor.add_value(
                         expanded_parent, '@value', value,
@@ -2338,7 +2334,6 @@ class JsonLdProcessor:
 
             # use potential scoped context for key
             term_ctx = active_ctx
-            ctx = JsonLdProcessor.get_context_value(active_ctx, key, '@context')
             if ctx is not None:
                 term_ctx = self._process_context(active_ctx, ctx, options,
                     propagate=True, override_protected=True)
@@ -2354,9 +2349,8 @@ class JsonLdProcessor:
             # handle index container (skip if value is not an object)
             elif '@index' in container and _is_object(value):
                 as_graph = '@graph' in container
-                index_key = JsonLdProcessor.get_context_value(term_ctx, key, '@index')
                 if index_key is None:
-                    index_key = '@index'
+                    pass
                 property_index = None
                 if index_key != '@index':
                     property_index = self._expand_iri(active_ctx, index_key, vocab=options.get('base', ''))
@@ -2369,8 +2363,6 @@ class JsonLdProcessor:
                     self._revert_to_previous_context(term_ctx),
                     key, value, '@type', False, None, options)
             else:
-                # recurse into @list or @set
-                is_list = (expanded_property == '@list')
                 if is_list or expanded_property == '@set':
                     next_active_property = active_property
                     if is_list and expanded_active_property == '@graph':
@@ -2384,10 +2376,7 @@ class JsonLdProcessor:
                         '@value': value
                     }
                 else:
-                    # recursively expand value w/key as new active property
-                    expanded_value = self._expand(
-                        term_ctx, key, value, options,
-                        inside_list=False)
+                    pass
 
             # drop None values if property is not @value (dropped below)
             if expanded_value is None and expanded_property != '@value':
@@ -2406,13 +2395,8 @@ class JsonLdProcessor:
             if ('@graph' in container and
                     '@id' not in container and
                     '@index' not in container):
-                expanded_value = [{'@graph': [v]} for v in JsonLdProcessor.arrayify(expanded_value)]
-
-            # merge in reverse properties
-            mapping = term_ctx['mappings'].get(key)
+                pass
             if mapping and mapping['reverse']:
-                reverse_map = expanded_parent.setdefault('@reverse', {})
-                expanded_value = JsonLdProcessor.arrayify(expanded_value)
                 for item in expanded_value:
                     if _is_value(item) or _is_list(item):
                         raise JsonLdError(
