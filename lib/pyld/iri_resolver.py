@@ -122,111 +122,48 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
     return base + remove_dot_segments(path)
 
 
-def resolve(relative_iri: str, base_iri: str = None) -> str:
-    #     """
-    #     Resolves a given relative IRI to an absolute IRI.
-
-    #     :param base_iri: the base IRI.
-    #     :param relative_iri: the relative IRI.
-
-    #     :return: the absolute IRI.
-    #     """
-    base_iri = base_iri or ''
-    base_fragment_pos = base_iri.find("#")
-
-    # Ignore any fragments in the base IRI
-    if base_fragment_pos > 0:
-        base_iri = base_iri[:base_fragment_pos]
-
-    # Convert empty value directly to base IRI
-    if not relative_iri:
-        if ":" not in base_iri:
-            raise ValueError(
-                f"Found invalid baseIRI '{base_iri}' for value '{relative_iri}'"
-            )
-        return base_iri
-
-    # If the value starts with a query character, concat directly (strip existing query)
-    if relative_iri.startswith("?"):
-        base_query_pos = base_iri.find("?")
-        if base_query_pos > 0:
-            base_iri = base_iri[:base_query_pos]
-        return base_iri + relative_iri
-
-    # If the value starts with a fragment character, concat directly
-    if relative_iri.startswith("#"):
-        return base_iri + relative_iri
-
-    # Ignore baseIRI if it is empty
+def resolve(relative_iri: str, base_iri: str=None) ->str:
+    """Resolve a relative IRI against a base IRI.
+    
+    :param relative_iri: the relative IRI to resolve.
+    :param base_iri: the base IRI to resolve against.
+    
+    :return: the resolved absolute IRI.
+    """
+    # If no base IRI is provided, return the relative IRI as-is
     if not base_iri:
-        relative_colon_pos = relative_iri.find(":")
-        if relative_colon_pos < 0:
-            raise ValueError(
-                f"Found invalid relative IRI '{relative_iri}' for a missing baseIRI"
-            )
-        return remove_dot_segments_of_path(relative_iri, relative_colon_pos)
-
-    # Ignore baseIRI if the value is absolute
-    value_colon_pos = relative_iri.find(":")
-    if value_colon_pos >= 0:
-        return remove_dot_segments_of_path(relative_iri, value_colon_pos)
-
-    # baseIRI must be absolute
-    base_colon_pos = base_iri.find(":")
-    if base_colon_pos < 0:
-        raise ValueError(
-            f"Found invalid baseIRI '{base_iri}' for value '{relative_iri}'"
-        )
-
-    base_scheme = base_iri[: base_colon_pos + 1]
-
-    # Inherit base scheme if relative starts with '//'
-    if relative_iri.startswith("//"):
-        return base_scheme + remove_dot_segments_of_path(relative_iri, value_colon_pos)
-
-    # Determine where the path of base starts
-    if base_iri.find("//", base_colon_pos) == base_colon_pos + 1:
-        base_slash_after_colon_pos = base_iri.find("/", base_colon_pos + 3)
-        if base_slash_after_colon_pos < 0:
-            if len(base_iri) > base_colon_pos + 3:
-                return (
-                    base_iri
-                    + "/"
-                    + remove_dot_segments_of_path(relative_iri, value_colon_pos)
-                )
-            else:
-                return base_scheme + remove_dot_segments_of_path(
-                    relative_iri, value_colon_pos
-                )
-    else:
-        base_slash_after_colon_pos = base_iri.find("/", base_colon_pos + 1)
-        if base_slash_after_colon_pos < 0:
-            return base_scheme + remove_dot_segments_of_path(
-                relative_iri, value_colon_pos
-            )
-
-    # If relative starts with '/', append after base authority
-    if relative_iri.startswith("/"):
-        return base_iri[:base_slash_after_colon_pos] + remove_dot_segments(relative_iri)
-
-    base_path = base_iri[base_slash_after_colon_pos:]
-    last_slash = base_path.rfind("/")
-
-    # Ignore everything after last '/' in base path
-    if last_slash >= 0 and last_slash < len(base_path) - 1:
-        base_path = base_path[: last_slash + 1]
-        if (
-            relative_iri.startswith(".")
-            and not relative_iri.startswith("..")
-            and not relative_iri.startswith("./")
-            and len(relative_iri) > 2
-        ):
-            relative_iri = relative_iri[1:]
-
-    relative_iri = base_path + relative_iri
-    relative_iri = remove_dot_segments(relative_iri)
-
-    return base_iri[:base_slash_after_colon_pos] + relative_iri
+        return relative_iri
+    
+    # Parse the base IRI
+    base = urlparse(base_iri)
+    
+    # If the relative IRI has a scheme, it's absolute - return as-is
+    rel = urlparse(relative_iri)
+    if rel.scheme:
+        return relative_iri
+    
+    # Handle different types of references
+    if relative_iri.startswith('//'):
+        # Network-path reference: scheme://authority/path
+        return base.scheme + ':' + relative_iri
+    
+    if relative_iri.startswith('/'):
+        # Absolute-path reference: /path
+        return urlunparse((base.scheme, base.netloc, relative_iri, '', '', ''))
+    
+    # Relative-path reference: path
+    # Combine base path with relative path
+    base_path = base.path if base.path else '/'
+    
+    # If base path doesn't end with '/', get the directory portion
+    if not base_path.endswith('/'):
+        base_path = base_path.rsplit('/', 1)[0] + '/'
+    
+    # Combine and normalize the path
+    combined_path = remove_dot_segments(base_path + relative_iri)
+    
+    # Reconstruct the full IRI
+    return urlunparse((base.scheme, base.netloc, combined_path, '', '', ''))
 
 
 def unresolve(absolute_iri: str, base_iri: str = ""):
