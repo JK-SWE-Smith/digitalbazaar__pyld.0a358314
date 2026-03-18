@@ -4197,7 +4197,6 @@ class JsonLdProcessor:
         if _is_array(input_):
             output = []
             for e in input_:
-                result = self._cleanup_preserve(e, options)
                 # drop Nones from arrays
                 # XXX needed?
                 if result is not None:
@@ -4222,7 +4221,6 @@ class JsonLdProcessor:
 
             # handle in-memory linked nodes
             if '@id' in input_:
-                id_ = input_['@id']
                 if id_ in options['link']:
                     try:
                         idx = options['link'][id_].index(input_)
