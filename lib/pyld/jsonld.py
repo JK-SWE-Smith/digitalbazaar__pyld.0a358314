@@ -1338,10 +1338,6 @@ class JsonLdProcessor:
         """
         rval = None
 
-        # return None for invalid key
-        if key is None:
-            return rval
-
         # get default language
         if type_ == '@language' and type_ in ctx:
             rval = ctx[type_]
@@ -1359,9 +1355,6 @@ class JsonLdProcessor:
             # return whole entry
             if type_ is None:
                 rval = entry
-            # return entry value for type
-            elif type_ in entry:
-                rval = entry[type_]
 
         return rval
 
