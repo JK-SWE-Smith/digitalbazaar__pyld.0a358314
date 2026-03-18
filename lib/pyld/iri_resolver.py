@@ -20,72 +20,53 @@ def remove_dot_segments(path: str) -> str:
 
     :return: a path with normalized dot segments, will always start with a '/'.
     """
-    segment_buffers = []
+    output = []
     i = 0
-    length = len(path)
-
-    while i < length:
+    
+    while i < len(path):
         ch = path[i]
-
+        
+        # A. If the input buffer starts with a "/" or "//"
         if ch == '/':
-            # Handle '/.' or '/..'
-            if i + 1 < length and path[i + 1] == '.':
-                # Handle '/..'
-                if i + 2 < length and path[i + 2] == '.':
-                    next_ch = path[i + 3] if i + 3 < length else ''
-                    if not is_character_allowed_after_relative_path_segment(next_ch):
-                        segment_buffers.append([])
-                        i += 1
-                        continue
-
-                    # Go to parent directory
-                    if segment_buffers:
-                        segment_buffers.pop()
-
-                    # Add trailing slash segment if ends with '/..'
-                    if i + 3 >= length:
-                        segment_buffers.append([])
-
-                    i += 3
-                    continue
-
-                # Handle '/.'
-                next_ch = path[i + 2] if i + 2 < length else ''
-                if not is_character_allowed_after_relative_path_segment(next_ch):
-                    segment_buffers.append([])
-                    i += 1
-                    continue
-
-                # Add trailing slash if ends with '/.'
-                if i + 2 >= length:
-                    segment_buffers.append([])
-
-                # Stay in current directory — skip
-                i += 2
-                continue
-
-            # Regular '/' starts a new segment
-            segment_buffers.append([])
+            output.append(ch)
             i += 1
             continue
-
-        elif ch in ('#', '?'):
-            # Query or fragment → append unchanged and stop
-            if not segment_buffers:
-                segment_buffers.append([])
-            segment_buffers[-1].append(path[i:])
-
-            # Break the while loop
-            break
-
-        else:
-            # Regular character → append to current segment
-            if not segment_buffers:
-                segment_buffers.append([])
-            segment_buffers[-1].append(ch)
-            i += 1
-
-    return '/' + '/'.join(''.join(buffer) for buffer in segment_buffers)
+        
+        # B. If the input buffer starts with "/../" or "/.."
+        if i + 2 < len(path) and path[i] == '/' and path[i + 1] == '.' and path[i + 2] == '.':
+            if i + 3 >= len(path) or path[i + 3] == '/':
+                # "/../" or "/.." - remove last segment
+                if output:
+                    output.pop()
+                i += 3
+                continue
+        
+        # C. If the input buffer starts with "/./" or "/."
+        if i + 1 < len(path) and path[i] == '/' and path[i + 1] == '.':
+            if i + 2 >= len(path) or path[i + 2] == '/':
+                # "/./" or "/." - replace with "/"
+                i += 2
+                continue
+        
+        # D. If the input buffer is "." or ".."
+        if ch == '.':
+            if i + 1 >= len(path) or path[i + 1] == '/':
+                # "." - skip
+                i += 1
+                continue
+            if i + 1 < len(path) and path[i + 1] == '.':
+                if i + 2 >= len(path) or path[i + 2] == '/':
+                    # ".." - remove last segment
+                    if output:
+                        output.pop()
+                    i += 2
+                    continue
+        
+        # E. Otherwise, move the character to output
+        output.append(ch)
+        i += 1
+    
+    return ''.join(output)
 
 
 def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
