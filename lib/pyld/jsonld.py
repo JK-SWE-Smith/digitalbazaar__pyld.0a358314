@@ -1426,11 +1426,6 @@ class JsonLdProcessor:
         # recursively compact array
         if _is_array(element):
             rval = []
-            for e in element:
-                # compact, dropping any None values
-                e = self._compact(active_ctx, active_property, e, options)
-                if e is not None:
-                    rval.append(e)
             if options['compactArrays'] and len(rval) == 1:
                 # use single element if no container is specified
                 container = JsonLdProcessor.arrayify(
