@@ -3599,7 +3599,6 @@ class JsonLdProcessor:
 
         :return: merged graph map.
         """
-        merged = {}
         for _name, graph in sorted(graph_map.items()):
             for id_, node in sorted(graph.items()):
                 if id_ not in merged:
@@ -3616,6 +3615,7 @@ class JsonLdProcessor:
                                 merged_node, property, value,
                                 {'propertyIsArray': True, 'allowDuplicate': False})
         return merged
+        merged = {}
 
     def _match_frame(self, state, subjects, frame, parent, property):
         """
