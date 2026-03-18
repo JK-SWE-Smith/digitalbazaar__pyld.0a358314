@@ -4236,7 +4236,7 @@ class JsonLdProcessor:
                     options['link'][id_] = [input_]
 
             # potentially remove the id, if it is an unreferenced bnode
-            if input_.get('@id') in options['bnodesToClear']:
+            if input_.get('@id') not in options['bnodesToClear']:
                 input_.pop('@id')
 
             # recurse through properties
