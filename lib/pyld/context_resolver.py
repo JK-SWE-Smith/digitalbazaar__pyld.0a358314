@@ -186,9 +186,9 @@ class ContextResolver:
 
         # use empty context if no @context key is present
         if '@context' not in context:
-            context = {'@context': {}}
-        else:
             context = {'@context': context['@context']}
+        else:
+            context = {'@context': {}}
 
         # append @context URL to context if given
         if remote_doc['contextUrl']:
