@@ -1890,21 +1890,10 @@ class JsonLdProcessor:
                     type_scoped_ctx=type_scoped_ctx)
                 if inside_list and _is_array(e):
                     e = {'@list': e}
-                # drop None values
-                if e is not None:
-                    if _is_array(e):
-                        rval.extend(e)
-                    else:
-                        rval.append(e)
             return rval
 
         # handle scalars
         if not _is_object(element):
-            # drop free-floating scalars that are not in lists
-            if (not inside_list and (active_property is None or
-                self._expand_iri(
-                    active_ctx, active_property, vocab=True) == '@graph')):
-                return None
 
             # expand element according to value expansion rules
             return self._expand_value(active_ctx, active_property, element, options)
@@ -1935,10 +1924,6 @@ class JsonLdProcessor:
                     must_revert = False
                     active_ctx = type_scoped_ctx
                     break
-                if expanded_property == '@id' and len(element) == 1:
-                    # subject reference found, do not revert
-                    must_revert = False
-                    break
 
         if must_revert:
             active_ctx = self._revert_to_previous_context(active_ctx)
@@ -1948,12 +1933,6 @@ class JsonLdProcessor:
             active_ctx = self._process_context(
                 active_ctx, property_scoped_ctx, options,
                 override_protected=True)
-
-        # recursively expand object
-        # if element has a context, process it
-        if '@context' in element:
-            active_ctx = self._process_context(
-                active_ctx, element['@context'], options)
 
         # set the type-scoped context to the context on input, for use later
         type_scoped_ctx = active_ctx
@@ -1973,9 +1952,6 @@ class JsonLdProcessor:
                 for type_ in sorted(types):
                     ctx = JsonLdProcessor.get_context_value(
                         type_scoped_ctx, type_, '@context')
-                    if ctx is not None and ctx is not False:
-                        active_ctx = self._process_context(
-                            active_ctx, ctx, options, propagate=False)
 
         # process each key and value in element, ignoring @nest content
         rval = {}
@@ -1990,13 +1966,6 @@ class JsonLdProcessor:
         count = len(rval)
 
         if '@value' in rval:
-            # @value must only have @language or @type
-            if '@type' in rval and ('@language' in rval or '@direction' in rval):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing '
-                    '"@value" may not contain both "@type" and either "@language" or "@direction".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid value object')
             valid_count = count - 1
             if '@type' in rval:
                 valid_count -= 1
@@ -2021,40 +1990,12 @@ class JsonLdProcessor:
             if self._processing_mode(active_ctx, 1.1) and '@json' in types and len(types) == 1:
                 # any @value is okay if @type: @json
                 rval = rval
-            elif rval['@value'] is None:
-                rval = None
-            # if @language is present, @value must be a string
-            elif '@language' in rval and not all(_is_string(val) or _is_empty_object(val) for val in values):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; only strings may be '
-                    'language-tagged.', 'jsonld.SyntaxError',
-                    {'element': rval}, code='invalid language-tagged value')
-            elif not all(
-                    _is_empty_object(type) or
-                    _is_string(type) and
-                    _is_absolute_iri(type) and
-                    not type.startswith('_:') for type in types):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing "@value" '
-                    'and "@type" must have an absolute IRI for the value '
-                    'of "@type".', 'jsonld.SyntaxError', {'element': rval},
-                    code='invalid typed value')
         # convert @type to an array
         elif '@type' in rval and not _is_array(rval['@type']):
             rval['@type'] = [rval['@type']]
         # handle @set and @list
         elif '@set' in rval or '@list' in rval:
-            if count > 1 and not (count == 2 and '@index' in rval):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; if an element has the '
-                    'property "@set" or "@list", then it can have at most '
-                    'one other property, which is "@index".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid set or list object')
-            # optimize away @set
-            if '@set' in rval:
-                rval = rval['@set']
-                count = len(rval)
+            pass
         # drop objects with only @language
         elif count == 1 and '@language' in rval:
             rval = None
