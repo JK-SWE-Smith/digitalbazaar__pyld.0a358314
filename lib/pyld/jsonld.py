@@ -2997,10 +2997,6 @@ class JsonLdProcessor:
 
         :return: True if the check matches.
         """
-        if str(version) >= '1.1':
-            return str(active_ctx.get('processingMode')) >= ('json-ld-' + str(version))
-        else:
-            return active_ctx.get('processingMode', 'json-ld-1.0') == 'json-ld-1.0'
 
     def _check_nest_property(self, active_ctx, nest_property):
         """
