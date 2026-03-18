@@ -5216,82 +5216,93 @@ class JsonLdProcessor:
 
         :return: the inverse context.
         """
-        # inverse context already generated
-        inverse = _inverse_context_cache.get(active_ctx['_uuid'])
-        if inverse:
-            return inverse
+        # Get the unique identifier for this context to use for caching
+        ctx_id = active_ctx.get('_uuid')
+        if ctx_id is None:
+            ctx_id = str(uuid.uuid1())
+            active_ctx['_uuid'] = ctx_id
 
-        inverse = {}
+        # Return cached inverse context if available
+        if ctx_id in _inverse_context_cache:
+            return _inverse_context_cache[ctx_id]
 
-        # handle default language
+        # Build the inverse context
+        inverse_context = {}
+
+        # Get defaults from active context
         default_language = active_ctx.get('@language', '@none')
+        default_direction = active_ctx.get('@direction')
 
-        # create term selections for each mapping in the context, ordered by
-        # shortest and then lexicographically least
-        for term, mapping in sorted(
-            active_ctx['mappings'].items(),
-            key=lambda kv: (len(kv[0]), kv[0])):
-            if mapping is None or not mapping.get('@id'):
+        # Iterate through all term mappings in the active context
+        for term, mapping in active_ctx.get('mappings', {}).items():
+            if mapping is None:
                 continue
 
-            # add term selection where it applies
-            container = ''.join(sorted(mapping.get('@container', ['@none'])))
+            # Get the IRI for this term
+            iri = mapping.get('@id')
+            if iri is None:
+                continue
 
-            # iterate over every IRI in the mapping
-            iris = JsonLdProcessor.arrayify(mapping['@id'])
-            for iri in iris:
-                container_map = inverse.setdefault(iri, {})
-                entry = container_map.setdefault(
-                    container, {
-                        '@language': {},
-                        '@type': {},
-                        '@any': {}})
-                entry['@any'].setdefault('@none', term)
+            # Get container for this term
+            container = mapping.get('@container', [])
+            if container is None:
+                container = []
+            elif isinstance(container, str):
+                container = [container]
 
-                # term is preferred for values using @reverse
-                if mapping['reverse']:
-                    entry['@type'].setdefault('@reverse', term)
-                elif mapping.get('@type') == '@none':
-                    entry['@type'].setdefault('@none', term)
-                    entry['@language'].setdefault('@none', term)
-                    entry['@any'].setdefault('@none', term)
-                # term is preferred for values using specific type
-                elif '@type' in mapping:
-                    entry['@type'].setdefault(mapping['@type'], term)
-                # term is preferred for values using specific language and direction
-                elif '@language' in mapping and '@direction' in mapping:
-                    if mapping['@language'] and mapping['@direction']:
-                        key = ('{}_{}'.format(mapping['@language'], mapping['@direction'])).lower()
-                        entry['@language'].setdefault(key, term)
-                    elif mapping['@language']:
-                        entry['@language'].setdefault(mapping['@language'].lower(), term)
-                    elif mapping['@direction']:
-                        entry['@language'].setdefault(('_{}'.format(mapping['@direction'])), term)
-                    else:
-                        entry['@language'].setdefault('@null', term)
-                # term is preferred for values using specific language
-                elif '@language' in mapping:
-                    language = mapping['@language']
-                    if language is None:
-                        language = '@null'
-                    entry['@language'].setdefault(language, term)
-                # term is preferred for values using specific direction
-                elif '@direction' in mapping:
-                    if mapping['@direction']:
-                        entry['@language'].setdefault(('_{}'.format(mapping['@direction'])), term)
-                    else:
-                        entry['@language'].setdefault('@none', term)
-                # term is preferred for values w/default language or not type
-                # and no language
+            # Get type, language, and direction for this term
+            term_type = mapping.get('@type')
+            term_language = mapping.get('@language')
+            term_direction = mapping.get('@direction')
+
+            # Determine the container key
+            if not container:
+                container_key = '@none'
+            else:
+                # Sort container for consistent ordering
+                container_key = ''.join(sorted(container))
+
+            # Initialize the inverse context entry for this IRI if needed
+            if iri not in inverse_context:
+                inverse_context[iri] = {}
+            if container_key not in inverse_context[iri]:
+                inverse_context[iri][container_key] = {'@type': {}, '@language': {}}
+
+            container_map = inverse_context[iri][container_key]
+
+            # Add type mapping
+            if term_type is not None:
+                container_map['@type'][term_type] = term
+            else:
+                # Add for any type
+                container_map['@type']['@none'] = term
+
+            # Add language mapping
+            if term_language is not None:
+                # Language with direction
+                if term_direction is not None:
+                    lang = term_language + '_' + term_direction
                 else:
-                    # add an entry for the default language
-                    entry['@language'].setdefault(default_language, term)
-                    # add entries for no type and no language
-                    entry['@type'].setdefault('@none', term)
-                    entry['@language'].setdefault('@none', term)
+                    lang = term_language
+                container_map['@language'][lang] = term
+            elif term_direction is not None:
+                # Direction only
+                container_map['@language']['_' + term_direction] = term
+            else:
+                # Use default language
+                if default_language != '@none':
+                    if default_direction is not None:
+                        lang = default_language + '_' + default_direction
+                    else:
+                        lang = default_language
+                    container_map['@language'][lang] = term
+                # Add for any language
+                container_map['@language']['@none'] = term
 
-        _inverse_context_cache[active_ctx['_uuid']] = inverse
-        return inverse
+        # Cache the inverse context
+        _inverse_context_cache[ctx_id] = inverse_context
+
+        return inverse_context
 
     def _clone_active_context(self, active_ctx):
         """
