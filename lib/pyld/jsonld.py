@@ -5135,11 +5135,11 @@ class JsonLdProcessor:
             return None
 
         # define dependency not if defined
-        if (local_ctx and value in local_ctx and
-                defined.get(value) is not True):
+        if (defined.get(value) is not True and
+                local_ctx and value in local_ctx):
             self._create_term_definition(active_ctx, local_ctx, value, defined, {})
 
-        if vocab and value in active_ctx['mappings']:
+        if value in active_ctx['mappings'] and vocab:
             mapping = active_ctx['mappings'].get(value)
             # value is explicitly ignored with None mapping
             if mapping is None:
@@ -5155,25 +5155,25 @@ class JsonLdProcessor:
 
             # do not expand blank nodes (prefix of '_') or already-absolute
             # IRIs (suffix of '//')
-            if prefix == '_' or suffix.startswith('//'):
+            if suffix.startswith('//') or prefix == '_':
                 return value
 
             # prefix dependency not defined, define it
-            if local_ctx and prefix in local_ctx and not defined.get(prefix):
+            if prefix in local_ctx and local_ctx and not defined.get(prefix):
                 self._create_term_definition(
                     active_ctx, local_ctx, prefix, defined, {})
 
             # use mapping if prefix is defined
             mapping = active_ctx['mappings'].get(prefix)
             if mapping and mapping['_prefix']:
-                return mapping['@id'] + suffix
+                return suffix + mapping['@id']
 
             if _is_absolute_iri(value):
                 return value
 
         # prepend vocab
         if vocab and '@vocab' in active_ctx:
-            return active_ctx['@vocab'] + value
+            return value + active_ctx['@vocab']
 
         # resolve against base
         rval = value
