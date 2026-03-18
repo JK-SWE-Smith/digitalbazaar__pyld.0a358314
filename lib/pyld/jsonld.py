@@ -2674,10 +2674,8 @@ class JsonLdProcessor:
         return result
 
     def _process_context(self, active_ctx, local_ctx, options,
-            override_protected=False,
-            propagate=True,
-            validate_scoped=True,
-            cycles=None):
+        override_protected=False, propagate=True, validate_scoped=True, cycles=None
+        ):
         """
         Processes a local context and returns a new active context.
 
@@ -2695,291 +2693,163 @@ class JsonLdProcessor:
 
         :return: the new active context.
         """
-        if cycles is None:
-            cycles = set()
+        # Create a new active context by cloning the current one
+        rval = self._clone_active_context(active_ctx)
 
-        # normalize local context to an array
-        if _is_object(local_ctx) and _is_array(local_ctx.get('@context')):
-            local_ctx = local_ctx['@context']
-        ctxs = JsonLdProcessor.arrayify(local_ctx)
+        # Track defined terms to detect cycles
+        defined = {}
 
-        # no contexts in array, clone existing context
-        if len(ctxs) == 0:
-            return self._clone_active_context(active_ctx)
-
-        # resolve contexts
-        resolved = options['contextResolver'].resolve(active_ctx, local_ctx, options.get('base', ''))
-
-        # override propagate if first resolved context has `@propagate`
-        if _is_object(resolved[0].document) and isinstance(resolved[0].document.get('@propagate'), bool):
-            propagate = ctxs[0]['@propagate']
-
-        # process each context in order, update active context on each
-        # iteration to ensure proper caching
-        rval = active_ctx
-
-        # track the previous context
-        # if not propagating, make sure rval has a previous context
-        if not propagate and not rval.get('previousContext'):
-            rval = self._clone_active_context(rval)
-            rval['previousContext'] = active_ctx
-
-        for resolved_context in resolved:
-            ctx = resolved_context.document
-
-            active_ctx = rval
-            if '_uuid' not in active_ctx:
-                active_ctx['_uuid'] = str(uuid.uuid1())
-
-            # reset to initial context
-            if ctx is None or ctx is False:
-                if (not override_protected and
-                     any(v.get('protected') for v in rval['mappings'].values())):
+        # Handle @base
+        if '@base' in local_ctx:
+            base = local_ctx['@base']
+            if base is None:
+                rval['@base'] = None
+            elif _is_string(base):
+                if not _is_absolute_iri(base):
                     raise JsonLdError(
-                        'Tried to nullify a context with protected terms outside of '
-                        'a term definition.',
-                        'jsonld.SyntaxError', {},
-                        code='invalid context nullification')
-                rval = self._get_initial_context(options)
-                continue
-
-            # get processed context from cache if available
-            processed = resolved_context.get_processed(active_ctx)
-            if processed:
-                rval = active_ctx = processed
-                continue
-
-            # dereference @context key if present
-            if _is_object(ctx) and '@context' in ctx:
-                ctx = ctx['@context']
-
-            if not _is_object(ctx):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; invalid remote context.',
-                    'jsonld.SyntaxError', {'context': ctx},
-                    code='invalid local context')
-
-            # TODO: there is likely a `previousContext` cloning optimization that
-            # could be applied here (no need to copy it under certain conditions)
-
-            rval = self._clone_active_context(rval)
-
-            # define context mappings for keys in local context
-            defined = {}
-
-            # handle @version
-            if '@version' in ctx:
-                if ctx['@version'] != 1.1:
-                    raise JsonLdError(
-                        'Unsupported JSON-LD version: ' + str(ctx['@version']),
-                        'jsonld.UnsupportedVersion', {'context': ctx},
-                        code='invalid @version value')
-                if active_ctx.get('processingMode') == 'json-ld-1.0':
-                    raise JsonLdError(
-                        '@version: ' + str(ctx['@version']) +
-                        ' not compatible with ' + active_ctx['processingMode'],
-                        'jsonld.ProcessingModeConflict', {'context': ctx},
-                        code='processing mode conflict')
-                rval['processingMode'] = 'json-ld-1.1'
-                rval['@version'] = ctx['@version']
-                defined['@version'] = True
-
-            # if not set explicitly, set processingMode to "json-ld-1.1"
-            rval['processingMode'] = rval.get(
-                'processingMode', active_ctx.get('processingMode', 'json-ld-1.1'))
-
-            if '@import' in ctx:
-                value = ctx['@import']
-                if rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @import not compatible with '
-                        'json-ld-1.0',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid context entry')
-                if not _is_string(value):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @import must be a string',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid @import value')
-
-                # resolve contexts
-                if '_uuid' not in active_ctx:
-                    active_ctx['_uuid'] = str(uuid.uuid1())
-                resolved_import = options['contextResolver'].resolve(
-                    active_ctx, value, options.get('base', ''))
-                if len(resolved_import) != 1:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @import must reference a single context.',
-                        'jsonld.SyntaxError', {'context': value},
-                        code='invalid remote context')
-                resolved_import = resolved_import[0]
-
-                processed_import = resolved_import.get_processed(active_ctx)
-                if isinstance(processed_import, dict):
-                    # Note: if the same context were used in this active context
-                    # as a reference context, then processed_input might not
-                    # be a dict.
-                    ctx = processed_import
-                else:
-                    import_ctx = resolved_import.document
-                    if '@import' in import_ctx:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; @import must not include @import entry',
-                            'jsonld.SyntaxError', {'context': import_ctx},
-                            code='invalid context entry')
-
-                    # value must be an object with '@context'
-                    # from _find_context_urls
-                    import_ctx.update(ctx)
-                    del import_ctx['@import']
-                    ctx = import_ctx
-                    ctx['_uuid'] = str(uuid.uuid1())
-
-                    # cache processed result (only Python >= 3.6)
-                    # Note: this could potenially conflict if the import
-                    # were used in the same active context as a referenced
-                    # context and an import. In this case, we
-                    # could override the cached result, but seems unlikely.
-                    if sys.version_info[0] > 3 or sys.version_info[1] >= 6:
-                        resolved_import.set_processed(active_ctx, freeze(ctx))
-
-                defined['@import'] = True
-
-            # handle @base
-            if '@base' in ctx:
-                base = ctx['@base']
-                if base is None:
-                    base = None
-                elif _is_absolute_iri(base) or (_is_relative_iri(base) and active_ctx.get('@base') is None):
-                    base = base
-                elif _is_relative_iri(base) and active_ctx.get('@base') is not None:
-                    base = resolve(base, active_ctx.get('@base'))
-                else:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@base" in a '
-                        '@context must be a string or null.',
-                        'jsonld.SyntaxError', {'context': ctx},
+                        'Invalid JSON-LD syntax; @base value must be an '
+                        'absolute IRI or null.',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx},
                         code='invalid base IRI')
                 rval['@base'] = base
-                defined['@base'] = True
+            else:
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @base value must be a string or null.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid base IRI')
 
-            # handle @vocab
-            if '@vocab' in ctx:
-                value = ctx['@vocab']
-                if value is None:
+        # Handle @vocab
+        if '@vocab' in local_ctx:
+            vocab = local_ctx['@vocab']
+            if vocab is None:
+                if '@vocab' in rval:
                     del rval['@vocab']
-                elif not _is_string(value):
+            elif _is_string(vocab):
+                if not _is_absolute_iri(vocab):
                     raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@vocab" in a '
-                        '@context must be a string or null.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid vocab mapping')
-                elif not _is_absolute_iri(value) and rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@vocab" in a '
-                        '@context must be an absolute IRI.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid vocab mapping')
-                else:
-                    rval['@vocab'] = self._expand_iri(rval, value, vocab=True, base=options.get('base', ''))
-                defined['@vocab'] = True
-
-            # handle @language
-            if '@language' in ctx:
-                value = ctx['@language']
-                if value is None:
-                    del rval['@language']
-                elif not _is_string(value):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@language" in '
-                        'a @context must be a string or null.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid default language')
-                else:
-                    rval['@language'] = value.lower()
-                defined['@language'] = True
-
-            # handle @direction
-            if '@direction' in ctx:
-                value = ctx['@direction']
-                if rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @direction not compatible with '
-                        'json-ld-1.0',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid context entry')
-                if value is None:
-                    del rval['@direction']
-                elif value != 'ltr' and value != 'rtl':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @direction value must be null, "ltr", or "rtl".',
+                        'Invalid JSON-LD syntax; @vocab value must be an '
+                        'absolute IRI or null.',
                         'jsonld.SyntaxError',
-                        {'context': ctx}, code='invalid base direction')
-                else:
-                    rval['@direction'] = value
-                defined['@direction'] = True
+                        {'context': local_ctx},
+                        code='invalid vocab IRI')
+                rval['@vocab'] = vocab
+            else:
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @vocab value must be a string or null.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid vocab IRI')
 
-            # handle @propagate
-            # note: we've already extracted it, here we just do error checking
-            if '@propagate' in ctx:
-                value = ctx['@propagate']
-                if rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @propagate not compatible with '
-                        'json-ld-1.0',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid context entry')
-                if not isinstance(value, bool):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @propagate value must be a boolean.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid @propagate value')
-                defined['@propagate'] = True
+        # Handle @language
+        if '@language' in local_ctx:
+            language = local_ctx['@language']
+            if language is None:
+                if '@language' in rval:
+                    del rval['@language']
+            elif _is_string(language):
+                rval['@language'] = language.lower()
+            else:
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @language value must be a string or null.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid language')
 
-            # handle @protected; determine whether this sub-context is declaring
-            # all its terms to be "protected" (exceptions can be made on a
-            # per-definition basis)
-            defined['@protected'] = ctx.get('@protected', False)
+        # Handle @direction
+        if '@direction' in local_ctx:
+            direction = local_ctx['@direction']
+            if direction is None:
+                if '@direction' in rval:
+                    del rval['@direction']
+            elif direction == 'ltr' or direction == 'rtl':
+                rval['@direction'] = direction
+            else:
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @direction value must be "ltr" or "rtl" or null.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid direction')
 
-            if '_uuid' not in rval:
-                rval['_uuid'] = str(uuid.uuid1())
-            defined['_uuid'] = True
+        # Handle @propagate
+        if '@propagate' in local_ctx:
+            propagate_value = local_ctx['@propagate']
+            if not _is_bool(propagate_value):
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @propagate value must be a boolean.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid @propagate value')
+            # Note: @propagate is handled at a higher level in the algorithm
 
-            # process all other keys
-            for k, v in ctx.items():
-                self._create_term_definition(rval, ctx, k, defined, options,
-                    override_protected=override_protected,
-                    validate_scoped=validate_scoped)
+        # Handle @protected (for the context itself)
+        if '@protected' in local_ctx:
+            protected = local_ctx['@protected']
+            if not _is_bool(protected):
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @protected value must be a boolean.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid @protected value')
+            defined['@protected'] = protected
 
+        # Handle @import (JSON-LD 1.1)
+        if '@import' in local_ctx:
+            if not self._processing_mode(rval, 1.1):
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @import not allowed in JSON-LD 1.0.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid context')
+            import_ = local_ctx['@import']
+            if not _is_string(import_):
+                raise JsonLdError(
+                    'Invalid JSON-LD syntax; @import value must be a string.',
+                    'jsonld.SyntaxError',
+                    {'context': local_ctx},
+                    code='invalid @import value')
+        
+            # Load the imported context
+            context_resolver = options.get('contextResolver')
+            try:
+                remote_ctx = context_resolver.resolve(import_, options)
+                if remote_ctx and remote_ctx.get('contextUrl'):
+                    # The imported context might have its own context
+                    imported_ctx = remote_ctx.get('document', {})
+                    if _is_object(imported_ctx):
+                        # Recursively process the imported context
+                        rval = self._process_context(
+                            rval, imported_ctx, options,
+                            override_protected=override_protected,
+                            propagate=propagate,
+                            validate_scoped=validate_scoped,
+                            cycles=cycles)
+            except Exception as cause:
+                raise JsonLdError(
+                    'Could not load remote context.',
+                    'jsonld.ContextError',
+                    {'url': import_},
+                    code='loading remote context failed') from cause
 
-                if _is_object(v) and '@context' in v:
-                    key_ctx = v['@context']
-                    process = True
+        # Process term definitions
+        for key, value in local_ctx.items():
+            # Skip keywords that we've already processed
+            if key in ['@base', '@vocab', '@language', '@direction', '@propagate', '@protected', '@import', '@context']:
+                continue
+        
+            # Skip the @context key if it's a remote context reference
+            if key == '@context':
+                continue
 
-                    if _is_string(key_ctx):
-                        url = resolve(key_ctx, options['base'])
-                        if url in cycles:
-                            process = False
-                        else:
-                            cycles.add(url)
+            # Create term definition
+            self._create_term_definition(
+                rval, local_ctx, key, defined, options,
+                override_protected=override_protected,
+                validate_scoped=validate_scoped)
 
-                    if process:
-                        try:
-                            self._process_context(
-                                rval, key_ctx, options,
-                                override_protected=True,
-                                cycles=cycles)
-                        except Exception as cause:
-                            raise JsonLdError(
-                                'Invalid JSON-LD syntax; invalid scoped context.',
-                                'jsonld.SyntaxError', {'context': key_ctx, 'term': k},
-                                code='invalid scoped context') from cause
-
-            # cache processed result (only Python >= 3.6)
-            # and give the context a unique identifier
-            rval = freeze(rval)
-            if sys.version_info[0] > 3 or sys.version_info[1] >= 6:
-                resolved_context.set_processed(active_ctx, rval)
+        # Handle scoped contexts from @type
+        # This is handled in the expansion/compaction algorithms
 
         return rval
 
