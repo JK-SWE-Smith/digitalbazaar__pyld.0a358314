@@ -1763,6 +1763,23 @@ class JsonLdProcessor:
                             '@index' in container or
                             '@id' in container or
                             '@type' in container):
+                        # use an array if compactArrays flag is false,
+                        # @container is @set or @list, value is an empty
+                        # array, or key is @graph
+                        is_array = (
+                                not options['compactArrays'] or
+                                '@set' in container or
+                                '@list' in container or
+                                (_is_array(compacted_item) and
+                                    len(compacted_item) == 0) or
+                                expanded_property == '@list' or
+                                expanded_property == '@graph')
+
+                        # add compact value
+                        JsonLdProcessor.add_value(
+                            nest_result, item_active_property, compacted_item,
+                            {'propertyIsArray': is_array})
+                    else:
                         # get or create the map object
                         map_object = nest_result.setdefault(item_active_property, {})
                         key = None
@@ -1820,23 +1837,6 @@ class JsonLdProcessor:
                         JsonLdProcessor.add_value(
                             map_object, key, compacted_item,
                             {'propertyIsArray': '@set' in container})
-                    else:
-                        # use an array if compactArrays flag is false,
-                        # @container is @set or @list, value is an empty
-                        # array, or key is @graph
-                        is_array = (
-                                not options['compactArrays'] or
-                                '@set' in container or
-                                '@list' in container or
-                                (_is_array(compacted_item) and
-                                    len(compacted_item) == 0) or
-                                expanded_property == '@list' or
-                                expanded_property == '@graph')
-
-                        # add compact value
-                        JsonLdProcessor.add_value(
-                            nest_result, item_active_property, compacted_item,
-                            {'propertyIsArray': is_array})
 
             return rval
 
