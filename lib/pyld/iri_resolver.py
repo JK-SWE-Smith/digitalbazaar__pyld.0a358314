@@ -302,11 +302,6 @@ def parse_authority(parsed_iri: ParseResult) -> str:
     """
     base_authority = parsed_iri.netloc or None
 
-    try:
-        base_port = parsed_iri.port
-    except Exception:
-        base_port = None
-
     if (
         base_authority is not None
         and base_port is not None
