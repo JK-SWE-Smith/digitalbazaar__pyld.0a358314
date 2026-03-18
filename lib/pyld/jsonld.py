@@ -3980,102 +3980,61 @@ class JsonLdProcessor:
 
         :return: True if the subject matches, False if not.
         """
-        # check ducktype
-        wildcard = True
-        matches_some = False
-        for k, v in sorted(frame.items()):
-            match_this = False
-            node_values = JsonLdProcessor.get_values(subject, k)
-            is_empty = len(v) == 0
-
-            if k == '@id':
-                # if @id is not a wildcard and is not empty, then match
-                # or not on specific value
-                if len(frame['@id']) == 0 or _is_empty_object(frame['@id'][0]):
-                    match_this = True
-                elif frame['@id']:
-                    match_this = node_values[0] in frame['@id']
-                if not flags['requireAll']:
-                    return match_this
-            elif k == '@type':
-                wildcard = False
-                if is_empty:
-                    if len(node_values) > 0:
-                        # don't match on no @type
-                        return False
-                    match_this = True
-                elif len(frame['@type']) == 1 and _is_empty_object(frame['@type'][0]):
-                    match_this = len(node_values) > 0
-                else:
-                    # match on a specific @type
-                    for tv in frame['@type']:
-                        if _is_object(tv) and '@default' in tv:
-                            # match on default object
-                            match_this = True
-                        elif not match_this:
-                            match_this = tv in node_values
-                    if not flags['requireAll']:
-                        return match_this
-            elif _is_keyword(k):
-                continue
-            else:
-                # force a copy of this frame entry so it can be manipulated
-                this_frame = JsonLdProcessor.get_values(frame, k)
-                this_frame = this_frame[0] if this_frame else None
-                has_default = False
-                if this_frame:
-                    self._validate_frame([this_frame])
-                    has_default = '@default' in this_frame
-
-                # no longer a wildcard pattern if frame has any non-keyword
-                # properties
-                wildcard = False
-
-                # skip, but allow match if node has no value for property, and
-                # frame has a default value
-                if not node_values and has_default:
-                    continue
-
-                # if frame value is empty, don't match if subject has any value
-                if node_values and is_empty:
-                    return False
-
-                if this_frame is None:
-                    # node does not match if values is not empty and the value of
-                    # property in frame is match none.
-                    if node_values:
-                        return False
-                    match_this = True
-                else:
-                    if _is_list(this_frame):
-                        list_value = this_frame['@list'][0] if this_frame['@list'] else None
-                        if _is_list(node_values[0] if node_values else None):
-                            node_list_values = node_values[0]['@list']
-                            if _is_value(list_value):
-                                match_this = any(
-                                    self._value_match(list_value, lv) for lv in node_list_values)
-                            elif _is_subject(list_value) or _is_subject_reference(list_value):
-                                match_this = any(
-                                    self._node_match(state, list_value, lv, flags) for lv in node_list_values)
-                    elif _is_value(this_frame):
-                        # match on any matching value
-                        match_this = any(self._value_match(this_frame, nv) for nv in node_values)
-                    elif _is_subject_reference(this_frame):
-                        match_this = any(
-                            self._node_match(state, this_frame, nv, flags) for nv in node_values)
-                    elif _is_object(this_frame):
-                        match_this = len(node_values) > 0
-                    else:
-                        match_this = False
-
-            # all non-defaulted values must match if requireAll is set
-            if not match_this and flags['requireAll']:
+        # frame is passed as an array, get the first element
+        frame = frame[0]
+    
+        # Check @type matching
+        if '@type' in frame:
+            frame_types = frame['@type']
+        
+            # Normalize frame_types to array
+            if _is_string(frame_types):
+                frame_types = [frame_types]
+        
+            # Handle invalid frame_types
+            if not _is_array(frame_types):
                 return False
-
-            matches_some = matches_some or match_this
-
-        # return true if wildcard or subject matches some properties
-        return wildcard or matches_some
+        
+            # Empty array [] - match subjects with no @type
+            if len(frame_types) == 0:
+                return '@type' not in subject
+        
+            # Empty object {} - match subjects with any @type
+            if len(frame_types) == 1 and _is_empty_object(frame_types[0]):
+                return '@type' in subject
+        
+            # Otherwise, check if subject has any of the frame types
+            subject_types = subject.get('@type')
+            if subject_types is None:
+                return False
+        
+            # Normalize subject_types to array
+            if _is_string(subject_types):
+                subject_types = [subject_types]
+        
+            if not _is_array(subject_types):
+                return False
+        
+            # Check if any frame type is in subject types
+            for ft in frame_types:
+                if ft in subject_types:
+                    return True
+        
+            return False
+    
+        # No @type in frame, do duck typing on properties
+        require_all = flags.get('requireAll', False)
+    
+        # Get non-keyword properties from frame
+        frame_props = [k for k in frame.keys() if not _is_keyword(k)]
+    
+        # If requireAll is True, all frame properties must be in subject
+        if require_all:
+            for prop in frame_props:
+                if prop not in subject:
+                    return False
+    
+        return True
 
     def _remove_embed(self, state, id_):
         """
