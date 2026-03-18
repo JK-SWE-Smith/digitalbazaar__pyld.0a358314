@@ -3860,7 +3860,7 @@ class JsonLdProcessor:
         """
         frame = {}
         for key in flags:
-            frame['@' + key] = [flags[key]]
+            frame['@' + key] = flags[key]
         return [frame]
 
     def _creates_circular_reference(self, subject_to_embed, graph, subject_stack):
