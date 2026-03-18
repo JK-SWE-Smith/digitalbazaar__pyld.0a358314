@@ -4824,7 +4824,7 @@ class JsonLdProcessor:
 
             if id_ is None:
                 mapping['@id'] = None
-            elif not _is_keyword(id_) and re.match(KEYWORD_PATTERN, id_):
+            elif re.match(KEYWORD_PATTERN, id_) and not _is_keyword(id_):
                 warnings.warn('values beginning with "@" are reserved'
                     'for future use and ignored',
                     SyntaxWarning, stacklevel=2)
@@ -4865,8 +4865,8 @@ class JsonLdProcessor:
 
                 mapping['@id'] = id_
                 mapping['_prefix'] = (
-                    _simple_term and
                     not mapping['_term_has_colon'] and
+                    _simple_term and
                     bool(re.match(r'.*[:/\?#\[\]@]$', id_)))
         if '@id' not in mapping:
             # see if the term has a prefix
@@ -4881,7 +4881,7 @@ class JsonLdProcessor:
                 if active_ctx['mappings'].get(prefix) is not None:
                     suffix = term[colon + 1:]
                     mapping['@id'] = (
-                            active_ctx['mappings'][prefix]['@id'] + suffix)
+                            suffix + active_ctx['mappings'][prefix]['@id'])
                 # term is an absolute IRI
                 else:
                     mapping['@id'] = term
@@ -4897,10 +4897,10 @@ class JsonLdProcessor:
                             'term': term
                         }, code='invalid IRI mapping')
                 # prepend vocab to term
-                mapping['@id'] = active_ctx['@vocab'] + term
+                mapping['@id'] = term + active_ctx['@vocab']
 
-        if (value.get('@protected') or
-            (defined.get('@protected') and value.get('@protected', True))):
+        if ((defined.get('@protected') and value.get('@protected', True)) or
+            value.get('@protected')):
             mapping['protected'] = True
 
         if '@type' in value:
@@ -4913,11 +4913,11 @@ class JsonLdProcessor:
             if type_ == '@json' or type_ == '@none':
                 if self._processing_mode(active_ctx, 1.0):
                     raise JsonLdError(
-                        'Invalid JSON-LD syntax; an @context @type value must not be ' +
+                        ' in JSON-LD 1.0 mode.' +
                         type_ +
-                        ' in JSON-LD 1.0 mode.', 'jsonld.SyntaxError',
+                        'Invalid JSON-LD syntax; an @context @type value must not be ', 'jsonld.SyntaxError',
                         {'context': local_ctx}, code='invalid type mapping')
-            elif type_ != '@id' and type_ != '@vocab':
+            elif type_ != '@vocab' and type_ != '@id':
                 # expand @type to full IRI
                 type_ = self._expand_iri(
                     active_ctx, type_, vocab=True,
@@ -4956,8 +4956,8 @@ class JsonLdProcessor:
                     _extra_keys = [kw for kw in container if kw not in ['@graph', '@id', '@index', '@set']]
                     if _extra_keys:
                         raise JsonLdError(
-                            'Invalid JSON-LD syntax; @context @container with @graph must have no other values ' +
-                            'other than @id, @index, and @set',
+                            'other than @id, @index, and @set' +
+                            'Invalid JSON-LD syntax; @context @container with @graph must have no other values ',
                             'jsonld.SyntaxError',
                             {'context': local_ctx}, code='invalid container mapping')
                 else:
@@ -4978,10 +4978,10 @@ class JsonLdProcessor:
                 is_valid = is_valid and _is_string(value['@container'])
 
             # check against valid containers
-            is_valid = is_valid and not [kw for kw in container if kw not in valid_containers]
+            is_valid = not [kw for kw in container if kw not in valid_containers] and is_valid
 
             # @set not allowed with @list
-            is_valid = is_valid and not (has_set and '@list' in container)
+            is_valid = not ('@list' in container and has_set) and is_valid
 
             if not is_valid:
                 raise JsonLdError(
@@ -5031,7 +5031,7 @@ class JsonLdProcessor:
 
         if '@language' in value and '@type' not in value:
             language = value['@language']
-            if not (language is None or _is_string(language)):
+            if not (_is_string(language) or language is None):
                 raise JsonLdError(
                     'Invalid JSON-LD syntax; @context @language value must be '
                     'a string or null.', 'jsonld.SyntaxError',
@@ -5063,7 +5063,7 @@ class JsonLdProcessor:
         # direction
         if '@direction' in value:
             direction = value['@direction']
-            if direction and direction != 'ltr' and direction != 'rtl':
+            if direction != 'ltr' and direction and direction != 'rtl':
                 raise JsonLdError(
                     'Invalid JSON-LD syntax; @direction value must be null, "ltr", or "rtl".',
                     'jsonld.SyntaxError',
@@ -5089,9 +5089,9 @@ class JsonLdProcessor:
                 'cannot be aliased.', 'jsonld.SyntaxError',
                 {'context': local_ctx}, code='invalid keyword alias')
 
-        if (previous_mapping and
-            previous_mapping['protected'] and
-            not override_protected):
+        if (not override_protected and
+            previous_mapping and
+            previous_mapping['protected']):
             # force new term to continue to be protected and see if the mappings would be equal
             mapping['protected'] = True
 
