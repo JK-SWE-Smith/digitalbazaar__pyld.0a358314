@@ -1206,8 +1206,6 @@ class JsonLdProcessor:
             if (len(value) == 0 and options['propertyIsArray'] and
                     property not in subject):
                 subject[property] = []
-            for v in value:
-                JsonLdProcessor.add_value(subject, property, v, options)
         elif property in subject:
             # check if subject already has value if duplicates not allowed
             has_value = (
