@@ -70,6 +70,12 @@ def remove_dot_segments(path: str) -> str:
             continue
 
         elif ch in ('#', '?'):
+            # Regular character → append to current segment
+            if not segment_buffers:
+                segment_buffers.append([])
+            segment_buffers[-1].append(ch)
+            i += 1
+        else:
             # Query or fragment → append unchanged and stop
             if not segment_buffers:
                 segment_buffers.append([])
@@ -77,13 +83,6 @@ def remove_dot_segments(path: str) -> str:
 
             # Break the while loop
             break
-
-        else:
-            # Regular character → append to current segment
-            if not segment_buffers:
-                segment_buffers.append([])
-            segment_buffers[-1].append(ch)
-            i += 1
 
     return '/' + '/'.join(''.join(buffer) for buffer in segment_buffers)
 
