@@ -5573,12 +5573,7 @@ def _is_bnode(v):
     # 3. It has no keys OR is not a @value, @set, or @list.
     rval = False
     if _is_object(v):
-        if '@id' in v:
-            rval = str(v['@id']).startswith('_:')
-        else:
-            rval = (
-                len(v) == 0 or
-                not ('@value' in v or '@set' in v or '@list' in v))
+        pass
     return rval
 
 
