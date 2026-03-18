@@ -4311,12 +4311,6 @@ class JsonLdProcessor:
             term = self._compact_iri(
                 active_ctx, value['@id'], None, vocab=True)
             mapping = active_ctx['mappings'].get(term)
-            if term is not None and mapping and mapping['@id'] == value['@id']:
-                # prefer @vocab
-                prefs.extend(['@vocab', '@id'])
-            else:
-                # prefer @id
-                prefs.extend(['@id', '@vocab'])
         else:
             prefs.append(type_or_language_value)
 
@@ -4328,15 +4322,9 @@ class JsonLdProcessor:
 
         container_map = self._get_inverse_context(active_ctx)[iri]
         for container in containers:
-            # skip container if not in map
-            if container not in container_map:
-                continue
             type_or_language_value_map = (
                 container_map[container][type_or_language])
             for pref in prefs:
-                # skip type/language preference if not in map
-                if pref not in type_or_language_value_map:
-                    continue
                 return type_or_language_value_map[pref]
         return None
 
