@@ -3199,48 +3199,6 @@ class JsonLdProcessor:
         :return: the array of RDF triples for the given graph.
         """
         triples = []
-        for id_, node in sorted(graph.items()):
-            for property, items in sorted(node.items()):
-                if property == '@type':
-                    property = RDF_TYPE
-                elif _is_keyword(property):
-                    continue
-
-                for item in items:
-                    # skip relative IRI subjects and predicates
-                    if not (_is_absolute_iri(id_) and
-                            _is_absolute_iri(property)):
-                        continue
-
-                    # RDF subject
-                    subject = {}
-                    if id_.startswith('_:'):
-                        subject['type'] = 'blank node'
-                    else:
-                        subject['type'] = 'IRI'
-                    subject['value'] = id_
-
-                    # RDF predicate
-                    predicate = {}
-                    if property.startswith('_:'):
-                        # skip bnode predicates unless producing
-                        # generalized RDF
-                        if not options['produceGeneralizedRdf']:
-                            continue
-                        predicate['type'] = 'blank node'
-                    else:
-                        predicate['type'] = 'IRI'
-                    predicate['value'] = property
-
-                    # convert list, value or node object to triple
-                    object = self._object_to_rdf(item, issuer, triples, options.get('rdfDirection'))
-                    # skip None objects (they are relative IRIs)
-                    if object is not None:
-                        triples.append({
-                            'subject': subject,
-                            'predicate': predicate,
-                            'object': object
-                        })
         return triples
 
     def _list_to_rdf(self, list_, issuer, triples, rdf_direction):
