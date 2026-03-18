@@ -2110,29 +2110,12 @@ class JsonLdProcessor:
                 active_ctx, t, vocab=True) == '@json'
 
         for key, value in sorted(element.items()):
-            if key == '@context':
-                continue
 
             # expand key to IRI
             expanded_property = self._expand_iri(
                 active_ctx, key, vocab=True)
 
-            # drop non-absolute IRI keys that aren't keywords
-            if (expanded_property is None or
-                not (
-                    _is_absolute_iri(expanded_property) or
-                    _is_keyword(expanded_property))):
-                # call handler with dropped key
-                self.on_property_dropped(expanded_property)
-                continue
-
             if _is_keyword(expanded_property):
-                if expanded_active_property == '@reverse':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; a keyword cannot be used as '
-                        'a @reverse property.',
-                        'jsonld.SyntaxError', {'value': value},
-                        code='invalid reverse property map')
                 if (expanded_property in expanded_parent and
                     expanded_property != '@included' and
                     expanded_property != '@type'):
@@ -2156,17 +2139,6 @@ class JsonLdProcessor:
                                 'string or an empty object or array of strings.',
                                 'jsonld.SyntaxError',
                                 {'value': value}, code='invalid @id value')
-                    elif _is_array(value):
-                        if not all(_is_string(v) for v in value):
-                            raise JsonLdError(
-                                'Invalid JSON-LD syntax; "@id" value an empty object or array of strings, if framing',
-                                'jsonld.SyntaxError',
-                                {'value': value}, code='invalid @id value')
-                    else:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; "@id" value an empty object or array of strings, if framing',
-                            'jsonld.SyntaxError',
-                            {'value': value}, code='invalid @id value')
 
                 expanded_values = []
                 for v in JsonLdProcessor.arrayify(value):
@@ -2180,18 +2152,6 @@ class JsonLdProcessor:
                 continue
 
             if expanded_property == '@type':
-                if _is_object(value):
-                    # if framing, can be a default object, but need to expand
-                    # key to determine that
-                    new_value = {}
-                    for k, v in value.items():
-                        ek = self._expand_iri(type_scoped_ctx, k, vocab=True)
-                        ev = [self._expand_iri(type_scoped_ctx, vv, vocab=True, base=options.get('base', ''))
-                              for vv in JsonLdProcessor.arrayify(v)]
-                        new_value[ek] = ev
-                    value = new_value
-                else:
-                    value = JsonLdProcessor.arrayify(value)
                 _validate_type_value(value, options.get('isFrame'))
                 expanded_values = []
                 for v in JsonLdProcessor.arrayify(value):
@@ -2310,10 +2270,6 @@ class JsonLdProcessor:
                 # merge in all reversed properties
                 reverse_map = expanded_parent.get('@reverse')
                 for property, items in expanded_value.items():
-                    if property == '@reverse':
-                        continue
-                    if reverse_map is None:
-                        reverse_map = expanded_parent['@reverse'] = {}
                     JsonLdProcessor.add_value(
                         reverse_map, property, [],
                         {'propertyIsArray': True})
@@ -2347,48 +2303,6 @@ class JsonLdProcessor:
                 JsonLdProcessor.get_context_value(
                     active_ctx, key, '@container'))
 
-            # handle language map container (skip if value is not an object)
-            if '@language' in container and _is_object(value):
-                direction = JsonLdProcessor.get_context_value(active_ctx, key, '@direction')
-                expanded_value = self._expand_language_map(term_ctx, value, direction)
-            # handle index container (skip if value is not an object)
-            elif '@index' in container and _is_object(value):
-                as_graph = '@graph' in container
-                index_key = JsonLdProcessor.get_context_value(term_ctx, key, '@index')
-                if index_key is None:
-                    index_key = '@index'
-                property_index = None
-                if index_key != '@index':
-                    property_index = self._expand_iri(active_ctx, index_key, vocab=options.get('base', ''))
-                expanded_value = self._expand_index_map(term_ctx, key, value, index_key, as_graph, property_index, options)
-            elif '@id' in container and _is_object(value):
-                as_graph = '@graph' in container
-                expanded_value = self._expand_index_map(term_ctx, key, value, '@id', as_graph, None, options)
-            elif '@type' in container and _is_object(value):
-                expanded_value = self._expand_index_map(
-                    self._revert_to_previous_context(term_ctx),
-                    key, value, '@type', False, None, options)
-            else:
-                # recurse into @list or @set
-                is_list = (expanded_property == '@list')
-                if is_list or expanded_property == '@set':
-                    next_active_property = active_property
-                    if is_list and expanded_active_property == '@graph':
-                        next_active_property = None
-                    expanded_value = self._expand(
-                        term_ctx, next_active_property, value, options,
-                        inside_list=is_list)
-                elif JsonLdProcessor.get_context_value(active_ctx, key, '@type') == '@json':
-                    expanded_value = {
-                        '@type': '@json',
-                        '@value': value
-                    }
-                else:
-                    # recursively expand value w/key as new active property
-                    expanded_value = self._expand(
-                        term_ctx, key, value, options,
-                        inside_list=False)
-
             # drop None values if property is not @value (dropped below)
             if expanded_value is None and expanded_property != '@value':
                 continue
@@ -2414,12 +2328,6 @@ class JsonLdProcessor:
                 reverse_map = expanded_parent.setdefault('@reverse', {})
                 expanded_value = JsonLdProcessor.arrayify(expanded_value)
                 for item in expanded_value:
-                    if _is_value(item) or _is_list(item):
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; "@reverse" value must '
-                            'not be an @value or an @list.',
-                            'jsonld.SyntaxError', {'value': expanded_value},
-                            code='invalid reverse property value')
                     JsonLdProcessor.add_value(
                         reverse_map, expanded_property, item,
                         {'propertyIsArray': True})
@@ -2433,30 +2341,9 @@ class JsonLdProcessor:
                 expanded_parent, expanded_property, expanded_value,
                 {'propertyIsArray': use_array})
 
-        # @value must not be an object or an array (unless framing)
-        # or if @type is @json
-        if '@value' in expanded_parent:
-            if expanded_parent.get('@type') == '@json' and self._processing_mode(active_ctx, 1.1):
-                # allow any value, to be verified when the object
-                # is fully expanded and the @type is @json.
-                pass
-            elif ((_is_object(unexpanded_value) or _is_array(unexpanded_value)) and
-                    not options['isFrame']):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @value" value must not be an '
-                    'object or an array.',
-                    'jsonld.SyntaxError', {'value': unexpanded_value},
-                    code='invalid value object value')
-
         # expand each nested key
         for key in nests:
             for nv in JsonLdProcessor.arrayify(element[key]):
-                if (not _is_object(nv) or
-                    [k for k, v in nv.items() if self._expand_iri(active_ctx, k, vocab=True) == '@value']):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; nested value must be a node object.',
-                        'jsonld.SyntaxError', {'value': nv},
-                        code='invalid @nest value')
                 self._expand_object(
                     active_ctx, active_property, expanded_active_property,
                     nv, expanded_parent, options,
