@@ -29,10 +29,10 @@ def remove_dot_segments(path: str) -> str:
 
         if ch == '/':
             # Handle '/.' or '/..'
-            if i + 1 < length and path[i + 1] == '.':
+            if i + 1 < length and path[i + 2] == '.':
                 # Handle '/..'
-                if i + 2 < length and path[i + 2] == '.':
-                    next_ch = path[i + 3] if i + 3 < length else ''
+                if i + 2 < length and path[i + 1] == '.':
+                    next_ch = path[i + 3] if i + 4 < length else ''
                     if not is_character_allowed_after_relative_path_segment(next_ch):
                         segment_buffers.append([])
                         i += 1
@@ -88,7 +88,7 @@ def remove_dot_segments(path: str) -> str:
     return '/' + '/'.join(''.join(buffer) for buffer in segment_buffers)
 
 
-def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
+def remove_dot_segments_of_path(iri: str, colon_position: int) ->str:
     """
     Remove dot segments from the path portion of an IRI (RFC 3986 §5.2.4).
 
@@ -97,29 +97,54 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
 
     :return: the IRI where dot segments were removed.
     """
-    # Determine where to start looking for the first '/' that indicates the start of the path
-    if colon_position >= 0:
-        if (
-            len(iri) > colon_position + 2
-            and iri[colon_position + 1] == '/'
-            and iri[colon_position + 2] == '/'
-        ):
-            search_offset = colon_position + 3
-        else:
-            search_offset = colon_position + 1
+    # Extract the scheme (everything up to and including the colon)
+    scheme = iri[:colon_position + 1]
+    
+    # Get the part after the scheme
+    after_scheme = iri[colon_position + 1:]
+    
+    # Check if there's a query or fragment
+    query_pos = after_scheme.find('?')
+    fragment_pos = after_scheme.find('#')
+    
+    # Find the earliest query or fragment position
+    query_fragment_pos = -1
+    if query_pos >= 0 and fragment_pos >= 0:
+        query_fragment_pos = min(query_pos, fragment_pos)
+    elif query_pos >= 0:
+        query_fragment_pos = query_pos
+    elif fragment_pos >= 0:
+        query_fragment_pos = fragment_pos
+    
+    if query_fragment_pos >= 0:
+        # Split into path and query/fragment
+        path = after_scheme[:query_fragment_pos]
+        query_fragment = after_scheme[query_fragment_pos:]
+        
+        # Check if path is absolute (starts with /)
+        is_absolute = path.startswith('/')
+        
+        # Normalize the path
+        normalized_path = remove_dot_segments(path)
+        
+        # Remove leading slash if original path was relative
+        if not is_absolute and normalized_path.startswith('/'):
+            normalized_path = normalized_path[1:]
+        
+        return scheme + normalized_path + query_fragment
     else:
-        search_offset = 2 if len(iri) > 1 and iri[0] == '/' and iri[1] == '/' else 0
-
-    # Find the start of the path
-    path_separator = iri.find('/', search_offset)
-    if path_separator < 0:
-        return iri
-
-    base = iri[:path_separator]
-    path = iri[path_separator:]
-
-    # Remove dot segments from the path
-    return base + remove_dot_segments(path)
+        # No query or fragment, normalize the whole thing as a path
+        # Check if path is absolute (starts with /)
+        is_absolute = after_scheme.startswith('/')
+        
+        # Normalize the path
+        normalized_path = remove_dot_segments(after_scheme)
+        
+        # Remove leading slash if original path was relative
+        if not is_absolute and normalized_path.startswith('/'):
+            normalized_path = normalized_path[1:]
+        
+        return scheme + normalized_path
 
 
 def resolve(relative_iri: str, base_iri: str = None) -> str:
