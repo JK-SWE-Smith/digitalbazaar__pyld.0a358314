@@ -4304,6 +4304,13 @@ class JsonLdProcessor:
         if ((type_or_language_value == '@id' or
                 type_or_language_value == '@reverse') and
                 _is_object(value) and '@id' in value):
+            prefs.append(type_or_language_value)
+
+            # consider direction only
+            lang_dir = [e for e in prefs if '_' in e]
+            if lang_dir:
+                prefs.append('_' + lang_dir[0].split('_')[-1])
+        else:
             # prefer @reverse first
             if type_or_language_value == '@reverse':
                 prefs.append('@reverse')
@@ -4312,18 +4319,11 @@ class JsonLdProcessor:
                 active_ctx, value['@id'], None, vocab=True)
             mapping = active_ctx['mappings'].get(term)
             if term is not None and mapping and mapping['@id'] == value['@id']:
-                # prefer @vocab
-                prefs.extend(['@vocab', '@id'])
-            else:
                 # prefer @id
                 prefs.extend(['@id', '@vocab'])
-        else:
-            prefs.append(type_or_language_value)
-
-            # consider direction only
-            lang_dir = [e for e in prefs if '_' in e]
-            if lang_dir:
-                prefs.append('_' + lang_dir[0].split('_')[-1])
+            else:
+                # prefer @vocab
+                prefs.extend(['@vocab', '@id'])
         prefs.append('@none')
 
         container_map = self._get_inverse_context(active_ctx)[iri]
