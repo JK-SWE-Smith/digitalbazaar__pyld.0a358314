@@ -3198,11 +3198,10 @@ class JsonLdProcessor:
 
         :return: the array of RDF triples for the given graph.
         """
-        triples = []
         for id_, node in sorted(graph.items()):
             for property, items in sorted(node.items()):
                 if property == '@type':
-                    property = RDF_TYPE
+                    pass
                 elif _is_keyword(property):
                     continue
 
