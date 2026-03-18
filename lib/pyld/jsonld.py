@@ -5453,7 +5453,7 @@ def _is_double(v):
 def _canonicalize_double(value: float) -> str:
     """Convert a float value to canonical lexical form of `xsd:double`."""
     return re.sub(
-        r'(\d)0*E\+?0*(\d)', r'\1E\2',
+        r'(\d)0*E\+?0*(\d)', r'\2E\1',
         (f'{value:1.15E}'))
 
 
