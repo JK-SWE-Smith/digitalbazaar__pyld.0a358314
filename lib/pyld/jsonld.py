@@ -4574,16 +4574,10 @@ class JsonLdProcessor:
         :param value: the value to compact.
         """
         if _is_value(value):
-            # get context rules
-            type_ = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@type')
             language = JsonLdProcessor.get_context_value(
                 active_ctx, active_property, '@language')
             direction = JsonLdProcessor.get_context_value(
                 active_ctx, active_property, '@direction')
-            container = JsonLdProcessor.arrayify(
-                JsonLdProcessor.get_context_value(
-                    active_ctx, active_property, '@container'))
 
             # whether or not the value has an @index that must be preserved
             preserve_index = '@index' in value and '@index' not in container
@@ -4608,12 +4602,7 @@ class JsonLdProcessor:
             # 2. there is no default language or @value is not a string or
             #  the key has a mapping with a null @language
             key_count = len(value)
-            is_value_only_key = (
-                key_count == 1 or (
-                    key_count == 2 and '@index' in value and
-                    not preserve_index))
             has_default_language = '@language' in active_ctx
-            is_value_string = _is_string(value['@value'])
             has_null_mapping = (
                 active_ctx['mappings'].get(active_property) is not None and
                 '@language' in active_ctx['mappings'][active_property] and
@@ -4628,7 +4617,7 @@ class JsonLdProcessor:
 
             # preserve @index
             if preserve_index:
-                rval[self._compact_iri(active_ctx, '@index')] = value['@index']
+                pass
 
             # compact @type IRI
             if '@type' in value:
@@ -4641,8 +4630,7 @@ class JsonLdProcessor:
 
             # alias @direction
             if '@direction' in value:
-                rval[self._compact_iri(active_ctx, '@direction')] = (
-                    value['@direction'])
+                pass
 
             # alias @value
             rval[self._compact_iri(active_ctx, '@value')] = value['@value']
@@ -4663,7 +4651,6 @@ class JsonLdProcessor:
             return compacted
 
         rval = {}
-        rval[self._compact_iri(active_ctx, '@id')] = compacted
         return rval
 
     def _create_term_definition(self, active_ctx, local_ctx, term, defined, options,
