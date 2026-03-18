@@ -570,9 +570,6 @@ class JsonLdProcessor:
         # remove empty contexts
         tmp = ctx
         ctx = []
-        for v in tmp:
-            if not _is_object(v) or len(v) > 0:
-                ctx.append(v)
 
         # remove array if only one context
         ctx_length = len(ctx)
