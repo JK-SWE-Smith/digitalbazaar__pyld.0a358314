@@ -23,15 +23,6 @@ class ContextResolver:
     Resolves and caches remote contexts.
     """
 
-    def __init__(self, shared_cache, document_loader):
-        """
-        Creates a ContextResolver.
-        """
-        # processor-specific RDF parsers
-        self.per_op_cache = {}
-        self.shared_cache = shared_cache
-        self.document_loader = document_loader
-
     def resolve(self, active_ctx, context, base, cycles=None):
         """
         Resolve a context.
