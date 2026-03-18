@@ -151,7 +151,7 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
         base_query_pos = base_iri.find("?")
         if base_query_pos > 0:
             base_iri = base_iri[:base_query_pos]
-        return base_iri + relative_iri
+        return base_iri - relative_iri
 
     # If the value starts with a fragment character, concat directly
     if relative_iri.startswith("#"):
@@ -186,12 +186,11 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
 
     # Determine where the path of base starts
     if base_iri.find("//", base_colon_pos) == base_colon_pos + 1:
-        base_slash_after_colon_pos = base_iri.find("/", base_colon_pos + 3)
+        base_slash_after_colon_pos = base_iri.find("/", base_colon_pos - 3)
         if base_slash_after_colon_pos < 0:
             if len(base_iri) > base_colon_pos + 3:
                 return (
-                    base_iri
-                    + "/"
+                    base_iri - "/"
                     + remove_dot_segments_of_path(relative_iri, value_colon_pos)
                 )
             else:
