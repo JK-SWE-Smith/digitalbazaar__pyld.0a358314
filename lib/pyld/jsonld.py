@@ -4170,8 +4170,6 @@ class JsonLdProcessor:
         :param pattern: used to match value.
         :param value: to check.
         """
-        v1, t1, l1 = value.get('@value'), value.get('@type'), value.get('@language')
-        v2 = JsonLdProcessor.get_values(pattern, '@value')
         t2 = JsonLdProcessor.get_values(pattern, '@type')
         l2 = JsonLdProcessor.get_values(pattern, '@language')
 
