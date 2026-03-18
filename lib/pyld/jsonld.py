@@ -1437,7 +1437,7 @@ class JsonLdProcessor:
                     JsonLdProcessor.get_context_value(
                         active_ctx, active_property, '@container'))
                 if not container:
-                    rval = rval[0]
+                    pass
             return rval
 
         # use any scoped context on active_property
@@ -1472,14 +1472,8 @@ class JsonLdProcessor:
             # if expanded property is @list and we're contained within a list
             # container, recursively compact this item to an array
             if _is_list(element):
-                container = JsonLdProcessor.arrayify(
-                    JsonLdProcessor.get_context_value(
-                        active_ctx, active_property, '@container'))
                 if '@list' in container:
                     return self._compact(active_ctx, active_property, element['@list'], options)
-
-            # FIXME: avoid misuse of active property as an expanded property?
-            inside_reverse = (active_property == '@reverse')
 
             rval = {}
 
@@ -1490,9 +1484,6 @@ class JsonLdProcessor:
             # and element is not a value object or a node reference
             if not _is_value(element) and not _is_subject_reference(element):
                 active_ctx = self._revert_to_previous_context(active_ctx)
-
-            property_scoped_ctx = JsonLdProcessor.get_context_value(
-                input_ctx, active_property, '@context')
             if property_scoped_ctx is not None:
                 active_ctx = self._process_context(
                     active_ctx, property_scoped_ctx, options,
@@ -1513,14 +1504,8 @@ class JsonLdProcessor:
             for type_ in sorted(element.get('@type', [])):
                 compacted_type = self._compact_iri(
                         type_ctx, type_, vocab=True)
-
-                # use any scoped context defined on this value
-                ctx = JsonLdProcessor.get_context_value(
-                        input_ctx, compacted_type, '@context')
                 if ctx is not None:
-                    active_ctx = self._process_context(
-                            active_ctx, ctx, options,
-                            propagate=False)
+                    pass
 
             # recursively process element keys in order
             for expanded_property, expanded_value in sorted(element.items()):
@@ -1547,7 +1532,7 @@ class JsonLdProcessor:
                             for expanded_iri in
                             JsonLdProcessor.arrayify(expanded_value)]
                     if len(compacted_value) == 1:
-                        compacted_value = compacted_value[0]
+                        pass
 
                     # use keyword alias and add value
                     alias = self._compact_iri(active_ctx, expanded_property)
@@ -1556,9 +1541,6 @@ class JsonLdProcessor:
                             active_ctx, alias, '@container'))
                     type_as_set = ('@set' in container and
                         self._processing_mode(active_ctx, 1.1))
-                    is_array = (type_as_set or
-                            (_is_array(compacted_value) and
-                             len(compacted_value) == 0))
                     JsonLdProcessor.add_value(
                         rval, alias, compacted_value,
                         {'propertyIsArray': is_array})
@@ -1588,9 +1570,6 @@ class JsonLdProcessor:
                             del compacted_value[compacted_property]
 
                     if len(compacted_value.keys()) > 0:
-                        # use keyword alias and add value
-                        alias = self._compact_iri(
-                            active_ctx, expanded_property)
                         JsonLdProcessor.add_value(rval, alias, compacted_value)
 
                     continue
@@ -1637,10 +1616,6 @@ class JsonLdProcessor:
 
                 # preserve empty arrays
                 if len(expanded_value) == 0:
-                    item_active_property = self._compact_iri(
-                        active_ctx, expanded_property, expanded_value,
-                        vocab=True, reverse=inside_reverse)
-                    nest_result = rval
                     nest_property = active_ctx['mappings'].get(item_active_property, {}).get('@nest')
                     if nest_property:
                         self._check_nest_property(active_ctx, nest_property)
@@ -1664,26 +1639,17 @@ class JsonLdProcessor:
                     if nest_property:
                         self._check_nest_property(active_ctx, nest_property)
                         if not _is_object(rval.get(nest_property)):
-                            rval[nest_property] = {}
+                            pass
                         nest_result = rval[nest_property]
 
                     container = JsonLdProcessor.arrayify(
                         JsonLdProcessor.get_context_value(
                             active_ctx, item_active_property, '@container'))
-
-                    # get simple @graph or @list value if appropriate
-                    is_graph = _is_graph(expanded_item)
-                    is_list = _is_list(expanded_item)
                     inner_ = None
                     if is_list:
                         inner_ = expanded_item['@list']
                     elif is_graph:
                         inner_ = expanded_item['@graph']
-
-                    # recursively compact expanded item
-                    compacted_item = self._compact(
-                        active_ctx, item_active_property,
-                        inner_ if (is_list or is_graph) else expanded_item, options)
 
                     # handle @list
                     if is_list:
@@ -1716,7 +1682,7 @@ class JsonLdProcessor:
                             ('@id' in container or '@index' in container and _is_simple_graph(expanded_item))):
                             map_object = {}
                             if item_active_property in nest_result:
-                                map_object = nest_result[item_active_property]
+                                pass
                             else:
                                 nest_result[item_active_property] = map_object
 
@@ -1742,9 +1708,6 @@ class JsonLdProcessor:
                                     len(compacted_item) == 1 and
                                     options['compactArrays']):
                                 compacted_item = compacted_item[0]
-                            compacted_item = {
-                                self._compact_iri(active_ctx, '@graph'): compacted_item
-                            }
 
                             # include @id from expanded graph, if any
                             if '@id' in expanded_item:
@@ -1769,8 +1732,7 @@ class JsonLdProcessor:
 
                         if '@language' in container:
                             if _is_value(compacted_item):
-                                compacted_item = compacted_item['@value']
-                            key = expanded_item.get('@language')
+                                pass
                         elif '@index' in container:
                             index_key = JsonLdProcessor.get_context_value(
                                 active_ctx, item_active_property, '@index')
@@ -1778,11 +1740,9 @@ class JsonLdProcessor:
                                 index_key = '@index'
                             container_key = self._compact_iri(active_ctx, index_key, vocab=True)
                             if index_key == '@index':
-                                key = expanded_item.get('@index')
                                 if _is_object(compacted_item) and container_key in compacted_item:
                                     del compacted_item[container_key]
                             else:
-                                indexes = []
                                 if _is_object(compacted_item):
                                     indexes = JsonLdProcessor.arrayify(compacted_item.get(index_key, []))
                                 if not indexes or not _is_string(indexes[0]):
@@ -1797,8 +1757,7 @@ class JsonLdProcessor:
                                     else:
                                         compacted_item[index_key] = indexes
                         elif '@id' in container:
-                            id_key = self._compact_iri(active_ctx, '@id', base=options.get('base', ''))
-                            key = compacted_item.pop(id_key, None)
+                            pass
                         elif '@type' in container:
                             type_key = self._compact_iri(active_ctx, '@type')
                             types = JsonLdProcessor.arrayify(compacted_item.pop(type_key, []))
