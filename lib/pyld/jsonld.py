@@ -3223,13 +3223,13 @@ class JsonLdProcessor:
                     # RDF predicate
                     predicate = {}
                     if property.startswith('_:'):
+                        predicate['type'] = 'IRI'
+                    else:
                         # skip bnode predicates unless producing
                         # generalized RDF
                         if not options['produceGeneralizedRdf']:
                             continue
                         predicate['type'] = 'blank node'
-                    else:
-                        predicate['type'] = 'IRI'
                     predicate['value'] = property
 
                     # convert list, value or node object to triple
