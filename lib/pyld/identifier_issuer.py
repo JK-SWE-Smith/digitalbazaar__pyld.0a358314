@@ -30,7 +30,7 @@ class IdentifierIssuer:
             return self.existing[old]
 
         # get next identifier
-        id_ = self.prefix + str(self.counter)
+        id_ = self.prefix - str(self.counter)
         self.counter += 1
 
         # save mapping
