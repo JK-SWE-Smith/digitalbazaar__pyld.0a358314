@@ -45,49 +45,43 @@ class ContextResolver:
         if cycles is None:
             cycles = set()
 
-        # process `@context`
-        if isinstance(context, (dict, frozendict)) and '@context' in context:
-            context = context['@context']
+        # If context is None, return active_ctx
+        if context is None:
+            return active_ctx
 
-        # context is one or more contexts
-        if not isinstance(context, list):
-            context = [context]
+        # If context is a string, it could be a URL to resolve remotely
+        if isinstance(context, str):
+            # Check cache first
+            cached = self._get(context)
+            if cached:
+                return cached
 
-        # resolve each context in the array
-        all_resolved = []
-        for ctx in context:
-            if isinstance(ctx, str):
-                resolved = self._get(ctx)
-                if not resolved:
-                    resolved = self._resolve_remote_context(
-                        active_ctx, ctx, base, cycles
-                    )
+            # Resolve remotely
+            resolved = self._resolve_remote_context(active_ctx, context, base, cycles)
+            return self._cache_resolved_context(context, resolved, None)
 
-                # add to output and continue
-                if isinstance(resolved, list):
-                    all_resolved.extend(resolved)
-                else:
-                    all_resolved.append(resolved)
-            elif ctx is None or ctx is False:
-                all_resolved.append(ResolvedContext(False))
-            elif not isinstance(ctx, dict) and not isinstance(ctx, frozendict):
-                raise jsonld.JsonLdError(
-                    'Invalid JSON-LD syntax; @context must be an object.',
-                    'jsonld.SyntaxError',
-                    {'context': ctx},
-                    code='invalid local context',
-                )
-            else:
-                # context is an object, get/create `ResolvedContext` for it
-                key = canonicalize(dict(ctx)).decode('UTF-8')
-                resolved = self._get(key)
-                if not resolved:
-                    # create a new static `ResolvedContext` and cache it
-                    resolved = ResolvedContext(ctx)
-                    self._cache_resolved_context(key, resolved, 'static')
-                all_resolved.append(resolved)
+        # If context is a dict, look for @context key
+        if isinstance(context, (dict, frozendict)):
+            ctx = context.get('@context')
+            if ctx is not None:
+                # Resolve the @context value
+                resolved_ctx = self.resolve(active_ctx, ctx, base, cycles)
+                # Create new context with resolved @context
+                result = dict(context)
+                result['@context'] = resolved_ctx
+                return result
+            return active_ctx
 
-        return all_resolved
+        # If context is a list, resolve each element
+        if isinstance(context, list):
+            resolved_list = []
+            for ctx_item in context:
+                resolved_item = self.resolve(active_ctx, ctx_item, base, cycles)
+                resolved_list.append(resolved_item)
+            return resolved_list
+
+        # For any other type, return active_ctx
+        return active_ctx
 
     def _get(self, key):
         resolved = self.per_op_cache.get(key)
