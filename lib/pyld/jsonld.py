@@ -3316,65 +3316,6 @@ class JsonLdProcessor:
             value = item['@value']
             datatype = item.get('@type')
 
-            # convert to XSD datatypes as appropriate
-            if datatype == '@json':
-                object['value'] = canonicalize(value).decode('UTF-8')
-                object['datatype'] = RDF_JSON_LITERAL
-            elif _is_bool(value):
-                object['value'] = 'true' if value else 'false'
-                object['datatype'] = datatype or XSD_BOOLEAN
-            # if `value` is a float number,
-            elif _is_double(value):
-                # use the canonical double representation
-                object['value'] = _canonicalize_double(value)
-                # add the double datatype if none is given
-                object['datatype'] = datatype or XSD_DOUBLE
-                return object
-            elif datatype == XSD_DOUBLE:
-                # since the previous branch did not activate, we know that `value` is not a float number.
-                try:
-                    float_value = float(value)
-                except (ValueError, TypeError):
-                    # if `value` is not convertible to float, we will return it as-is.
-                    object['value'] = value
-                    object['datatype'] = XSD_DOUBLE
-                    return object
-                else:
-                    # we have a float, and canonicalization may proceed.
-                    object['value'] = _canonicalize_double(float_value)
-                    object['datatype'] = XSD_DOUBLE
-                    return object
-            elif _is_integer(value):
-                object['value'] = str(value)
-                object['datatype'] = datatype or XSD_INTEGER
-            elif rdf_direction == 'i18n-datatype' and '@direction' in item:
-                datatype = 'https://www.w3.org/ns/i18n#{}_{}'.format(
-                    item.get('@language', ''),
-                    item['@direction']
-                )
-                object['value'] = value
-                object['datatype'] = datatype
-            elif '@language' in item:
-                object['value'] = value
-                object['datatype'] = datatype or RDF_LANGSTRING
-                object['language'] = item['@language']
-            else:
-                object['value'] = value
-                object['datatype'] = datatype or XSD_STRING
-        # convert list object to RDF
-        elif _is_list(item):
-            list_ = self._list_to_rdf(item['@list'], issuer, triples, rdf_direction)
-            object['value'] = list_['value']
-            object['type'] = list_['type']
-        # convert string/node object to RDF
-        else:
-            id_ = item['@id'] if _is_object(item) else item
-            if id_.startswith('_:'):
-                object['type'] = 'blank node'
-            else:
-                object['type'] = 'IRI'
-            object['value'] = id_
-
         # skip relative IRIs
         if object['type'] == 'IRI' and not _is_absolute_iri(object['value']):
             return None
