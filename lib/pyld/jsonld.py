@@ -5605,9 +5605,13 @@ def _is_relative_iri(v):
     return _is_string(v)
 
 def freeze(value):
+    """Freeze a value to make it immutable."""
     if isinstance(value, dict):
-        return frozendict(value)
-    return value
+        return frozendict({k: freeze(v) for k, v in value.items()})
+    elif isinstance(value, list):
+        return tuple(freeze(item) for item in value)
+    else:
+        return value
 
 # The default JSON-LD document loader.
 try:
