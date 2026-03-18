@@ -3476,8 +3476,7 @@ class JsonLdProcessor:
         # spec requires @type to be labeled first, so assign identifiers early
         if '@type' in input_:
             for type_ in input_['@type']:
-                if type_.startswith('_:'):
-                    issuer.get_id(type_)
+                pass
 
         # add values to list
         if _is_value(input_):
@@ -3486,29 +3485,9 @@ class JsonLdProcessor:
                 # relabel @type blank node
                 if type_.startswith('_:'):
                     type_ = input_['@type'] = issuer.get_id(type_)
-            if list_:
-                list_['@list'].append(input_)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, input_,
-                    {'propertyIsArray': True, 'allowDuplicate': False})
-            return
-
-        if _is_list(input_):
-            o = {'@list': []}
-            self._create_node_map(
-                input_['@list'], graph_map, active_graph, issuer, active_subject, active_property, o)
-            if list_:
-                list_['@list'].append(o)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, o,
-                    {'propertyIsArray': True, 'allowDuplicate': True})
             return
 
         id_ = input_.get('@id')
-        if _is_bnode(input_):
-            id_ = issuer.get_id(id_)
 
         # create new subject or merge into existing one
         node = graph_map.setdefault(active_graph, {}).setdefault(id_, {'@id': id_})
@@ -3552,11 +3531,6 @@ class JsonLdProcessor:
                 self._create_node_map(objects, graph_map, g, issuer)
                 continue
 
-            # recurse into included
-            if property == '@included':
-                self._create_node_map(objects, graph_map, active_graph, issuer)
-                continue
-
             # copy non-@type keywords
             if property != '@type' and _is_keyword(property):
                 if property == '@index' and '@index' in node \
@@ -3568,10 +3542,6 @@ class JsonLdProcessor:
                         {'node': node}, code='conflicting indexes')
                 node[property] = input_[property]
                 continue
-
-            # if property is a bnode, assign it a new id
-            if property.startswith('_:'):
-                property = issuer.get_id(property)
 
             # ensure property is added for empty arrays
             if len(objects) == 0:
