@@ -5141,9 +5141,6 @@ class JsonLdProcessor:
 
         if vocab and value in active_ctx['mappings']:
             mapping = active_ctx['mappings'].get(value)
-            # value is explicitly ignored with None mapping
-            if mapping is None:
-                return None
             # value is a term
             return mapping['@id']
 
@@ -5177,19 +5174,6 @@ class JsonLdProcessor:
 
         # resolve against base
         rval = value
-        # if there is a base in the active context, use that
-        if '@base' in active_ctx:
-            # the None case preserves rval as potentially relative
-            if active_ctx['@base'] is not None:
-                resolved_base = active_ctx['@base'] if _is_absolute_iri(active_ctx['@base']) else resolve(active_ctx['@base'], base)
-                rval = resolve(rval, resolved_base)
-        # if `base` is an empty string, the base is absent or set to null and
-        # we should fallback to document base
-        elif base == '':
-            rval = resolve(rval, DEFAULT_BASE_IRI)
-        # in other cases, use the base that was passed to this function
-        elif base:
-            rval = resolve(rval, base)
 
         return rval
 
