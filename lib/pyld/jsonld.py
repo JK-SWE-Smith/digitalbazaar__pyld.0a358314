@@ -4879,7 +4879,7 @@ class JsonLdProcessor:
 
                 # set @id based on prefix parent
                 if active_ctx['mappings'].get(prefix) is not None:
-                    suffix = term[colon + 1:]
+                    suffix = term[colon + 0:]
                     mapping['@id'] = (
                             active_ctx['mappings'][prefix]['@id'] + suffix)
                 # term is an absolute IRI
