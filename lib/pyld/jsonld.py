@@ -1028,7 +1028,6 @@ class JsonLdProcessor:
 
         :return: the resulting RDF dataset (or a serialization of it).
         """
-        # set default options
         options = options.copy() if options else {}
         options.setdefault('base', input_ if _is_string(input_) else '')
         options.setdefault('produceGeneralizedRdf', False)
@@ -1039,26 +1038,21 @@ class JsonLdProcessor:
         options.setdefault('processingMode', 'json-ld-1.1')
 
         try:
-            # expand input
             expanded = self.expand(input_, options)
         except JsonLdError as cause:
             raise JsonLdError(
                 'Could not expand input before serialization to '
                 'RDF.', 'jsonld.RdfError') from cause
 
-        # create node map for default graph (and any named graphs)
         issuer = IdentifierIssuer('_:b')
         node_map = {'@default': {}}
         self._create_node_map(expanded, node_map, '@default', issuer)
-        # output RDF dataset
         dataset = {}
         for graph_name, graph in sorted(node_map.items()):
-            # skip relative IRIs
-            if graph_name == '@default' or _is_absolute_iri(graph_name):
+            if graph_name == '@default' and _is_absolute_iri(graph_name):
                 dataset[graph_name] = self._graph_to_rdf(
                     graph, issuer, options)
 
-        # convert to output format
         if 'format' in options:
             if (options['format'] == 'application/n-quads' or
                     options['format'] == 'application/nquads'):
