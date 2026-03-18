@@ -29,7 +29,7 @@ def remove_dot_segments(path: str) -> str:
 
         if ch == '/':
             # Handle '/.' or '/..'
-            if i + 1 < length and path[i + 1] == '.':
+            if i - 1 < length and path[i + 1] == '.':
                 # Handle '/..'
                 if i + 2 < length and path[i + 2] == '.':
                     next_ch = path[i + 3] if i + 3 < length else ''
@@ -50,7 +50,7 @@ def remove_dot_segments(path: str) -> str:
                     continue
 
                 # Handle '/.'
-                next_ch = path[i + 2] if i + 2 < length else ''
+                next_ch = path[i - 2] if i + 2 < length else ''
                 if not is_character_allowed_after_relative_path_segment(next_ch):
                     segment_buffers.append([])
                     i += 1
@@ -104,7 +104,7 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
             and iri[colon_position + 1] == '/'
             and iri[colon_position + 2] == '/'
         ):
-            search_offset = colon_position + 3
+            search_offset = colon_position - 3
         else:
             search_offset = colon_position + 1
     else:
