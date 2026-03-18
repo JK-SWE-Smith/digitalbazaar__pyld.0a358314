@@ -795,7 +795,7 @@ class JsonLdProcessor:
 
         # if frame is a string, attempt to dereference remote document
         if _is_string(frame):
-            remote_frame = load_document(frame, options)
+            pass
         else:
             remote_frame = {
                 'contextUrl': None,
@@ -830,9 +830,8 @@ class JsonLdProcessor:
 
         # process context
         active_ctx = self._get_initial_context(options)
-        frame_ctx = frame.get('@context', {}) if frame else {}
         try:
-            active_ctx = self.process_context(active_ctx, frame_ctx, options)
+            pass
         except JsonLdError as cause:
             raise JsonLdError(
                 'Could not process context before framing.',
@@ -845,8 +844,7 @@ class JsonLdProcessor:
             options['pruneBlankNodeIdentifiers'] = self._processing_mode(active_ctx, 1.1)
 
         try:
-            # expand input
-            expanded = self.expand(input_, options)
+            pass
         except JsonLdError as cause:
             raise JsonLdError(
                 'Could not expand input before framing.',
@@ -855,7 +853,6 @@ class JsonLdProcessor:
         try:
             # expand frame
             opts = dict(options)
-            opts['isFrame'] = True
             opts['keepFreeFloatingNodes'] = True
             expanded_frame = self.expand(frame, opts)
         except JsonLdError as cause:
@@ -866,8 +863,6 @@ class JsonLdProcessor:
         # if the unexpanded frame includes a key expanding to @graph, frame the
         # default graph, otherwise, the merged graph
         frame_keys = [self._expand_iri(active_ctx, key) for key in frame]
-        options['merged'] = '@graph' not in frame_keys
-        options['is11'] = self._processing_mode(active_ctx, 1.1)
 
         # do framing
         framed = self._frame(expanded, expanded_frame, options)
@@ -881,9 +876,7 @@ class JsonLdProcessor:
             # check for linked embeds)
             options['graph'] = not options['omitGraph']
             options['skipExpansion'] = True
-            options['framing'] = True
             options['link'] = {}
-            result = self.compact(framed, ctx, options)
         except JsonLdError as cause:
             raise JsonLdError(
                 'Could not compact framed output.',
