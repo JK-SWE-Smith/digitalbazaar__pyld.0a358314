@@ -498,104 +498,95 @@ class JsonLdProcessor:
 
         :return: the compacted JSON-LD output.
         """
-        if ctx is None:
-            raise JsonLdError(
-                'The compaction context must not be null.',
-                'jsonld.CompactError', code='invalid local context')
-
-        # nothing to compact
-        if input_ is None:
-            return None
-
         # set default options
         options = options.copy() if options else {}
         options.setdefault('base', input_ if _is_string(input_) else '')
         options.setdefault('compactArrays', True)
-        options.setdefault('graph', False)
-        options.setdefault('skipExpansion', False)
-        options.setdefault('activeCtx', False)
         options.setdefault('documentLoader', _default_document_loader)
         options.setdefault('contextResolver',
             ContextResolver(_resolved_context_cache, options['documentLoader']))
         options.setdefault('extractAllScripts', False)
         options.setdefault('processingMode', 'json-ld-1.1')
-        options.setdefault('link', False)
-        if options['link']:
-            # force skip expansion when linking, "link" is not part of the
-            # public API, it should only be called from framing
-            options['skipExpansion'] = True
 
-        if options['skipExpansion']:
-            expanded = input_
+        # if input is a string, attempt to dereference remote document
+        if _is_string(input_):
+            remote_doc = load_document(input_, options)
         else:
-            # expand input
-            try:
-                expanded = self.expand(input_, options)
-            except JsonLdError as cause:
+            remote_doc = {
+                'contextUrl': None,
+                'documentUrl': None,
+                'document': input_
+            }
+
+        try:
+            if remote_doc['document'] is None:
                 raise JsonLdError(
-                    'Could not expand input before compaction.',
-                    'jsonld.CompactError') from cause
+                    'No remote document found at the given URL.',
+                    'jsonld.NullRemoteDocument')
+        except Exception as cause:
+            raise JsonLdError(
+                'Could not retrieve a JSON-LD document from the URL.',
+                'jsonld.LoadDocumentError',
+                {'remoteDoc': remote_doc},
+                code='loading document failed') from cause
+
+        # set default base
+        options.setdefault('base', remote_doc['documentUrl'] or '')
+
+        # build meta-object and retrieve all @context urls
+        input_ = {
+            'document': copy.deepcopy(remote_doc['document']),
+            'remoteContext': remote_doc['contextUrl']
+        }
+        if 'expandContext' in options:
+            expand_context = options['expandContext']
+            if _is_object(expand_context) and '@context' in expand_context:
+                input_['expandContext'] = expand_context['@context']
+            else:
+                input_['expandContext'] = expand_context
 
         # process context
         active_ctx = self._get_initial_context(options)
-        try:
-            active_ctx = self.process_context(active_ctx, ctx, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not process context before compaction.',
-                'jsonld.CompactError') from cause
+        document = input_['document']
+        remote_context = input_['remoteContext']
 
-        # do compaction
+        # process optional expandContext
+        if 'expandContext' in input_:
+            active_ctx = self.process_context(
+                active_ctx, input_['expandContext'], options)
+
+        # process remote context from HTTP Link Header
+        if remote_context is not None:
+            active_ctx = self.process_context(
+                active_ctx, remote_context, options)
+
+        # process local context
+        active_ctx = self.process_context(active_ctx, ctx, options)
+
+        # expand input
+        if not options.get('skipExpansion'):
+            expanded = self._expand(active_ctx, None, document, options,
+                inside_list=False)
+
+            # optimize away @graph with no other properties
+            if (_is_object(expanded) and '@graph' in expanded and
+                    len(expanded) == 1):
+                expanded = expanded['@graph']
+            elif expanded is None:
+                expanded = []
+        else:
+            expanded = document
+
+        # normalize to an array
+        expanded = JsonLdProcessor.arrayify(expanded)
+
+        # compact result
         compacted = self._compact(active_ctx, None, expanded, options)
 
-        if (options['compactArrays'] and not options['graph'] and
-                _is_array(compacted)):
-            # simplify to a single item
-            if len(compacted) == 1:
-                compacted = compacted[0]
-            # simplify to an empty object
-            elif len(compacted) == 0:
-                compacted = {}
-        # always use an array if graph options is on
-        elif options['graph']:
-            compacted = JsonLdProcessor.arrayify(compacted)
-
-        # follow @context key
-        if _is_object(ctx) and '@context' in ctx:
-            ctx = ctx['@context']
-
-        # build output context
-        ctx = JsonLdProcessor.arrayify(ctx)
-
-        # remove empty contexts
-        tmp = ctx
-        ctx = []
-        for v in tmp:
-            if not _is_object(v) or len(v) > 0:
-                ctx.append(v)
-
-        # remove array if only one context
-        ctx_length = len(ctx)
-        has_context = (ctx_length > 0)
-        if ctx_length == 1:
-            ctx = ctx[0]
-
-        # add context and/or @graph
-        if _is_array(compacted):
-            # use '@graph' keyword
-            kwgraph = self._compact_iri(active_ctx, '@graph')
-            graph = compacted
-            compacted = {}
-            if has_context:
-                compacted['@context'] = ctx
-            compacted[kwgraph] = graph
-        elif _is_object(compacted) and has_context:
-            # reorder keys so @context is first
-            graph = compacted
-            compacted = {}
-            compacted['@context'] = ctx
-            for k, v in graph.items():
-                compacted[k] = v
+        # handle @graph option
+        if (options.get('graph') or
+            (options.get('framing') and options.get('link'))):
+            compacted = {'@graph': compacted}
 
         return compacted
 
