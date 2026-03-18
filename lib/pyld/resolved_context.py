@@ -15,7 +15,7 @@ MAX_ACTIVE_CONTEXTS = 10
 
 class ResolvedContext:
     """
-    A cached contex document, with a cache indexed by referencing active context.
+    A cached context document, with a cache indexed by referencing active context.
     """
 
     def __init__(self, document):
@@ -23,18 +23,17 @@ class ResolvedContext:
         Creates a ResolvedContext with caching for processed contexts
         relative to some other Active Context.
         """
-        # processor-specific RDF parsers
         self.document = document
-        self.cache = LRUCache(maxsize=MAX_ACTIVE_CONTEXTS)
+        self._processed_cache = LRUCache(maxsize=MAX_ACTIVE_CONTEXTS)
 
     def get_processed(self, active_ctx):
         """
         Returns any processed context for this resolved context relative to an active context.
         """
-        return self.cache.get(active_ctx['_uuid'])
+        return self._processed_cache.get(active_ctx)
 
     def set_processed(self, active_ctx, processed_ctx):
         """
         Sets any processed context for this resolved context relative to an active context.
         """
-        self.cache[active_ctx['_uuid']] = processed_ctx
+        self._processed_cache[active_ctx] = processed_ctx
