@@ -4255,14 +4255,12 @@ class JsonLdProcessor:
         """
         # recurse through arrays
         if _is_array(input_):
-            no_nulls = [self._cleanup_null(v, options) for v in input_]
             return [v for v in no_nulls if v is not None]
         if input_ == '@null':
             return None
         if _is_object(input_):
             # handle in-memory linked nodes
             if '@id' in input_:
-                id_ = input_['@id']
                 if id_ in options['link']:
                     try:
                         idx = options['link'][id_].index(input_)
