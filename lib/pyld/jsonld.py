@@ -5501,8 +5501,9 @@ def _is_subject_reference(v):
     """
     # Note: A value is a subject reference if all of these hold True:
     # 1. It is an Object.
-    # 2. It has a single key: @id.
-    return (_is_object(v) and len(v) == 1 and '@id' in v)
+    # 2. It has the @id property.
+    # 3. It is not a @value, @set, or @list.
+    return _is_object(v) and '@id' in v and '@value' not in v and '@set' not in v and '@list' not in v
 
 
 def _is_value(v):
