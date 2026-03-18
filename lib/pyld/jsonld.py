@@ -2513,17 +2513,11 @@ class JsonLdProcessor:
             'link': {},
             'bnodeMap': {}
         }
-
-        # produce a map of all graphs and name each bnode
-        issuer = IdentifierIssuer('_:b')
         self._create_node_map(input_, state['graphMap'], '@default', issuer)
         if options['merged']:
             state['graphMap']['@merged'] = self._merge_node_map_graphs(state['graphMap'])
             state['graph'] = '@merged'
         state['subjects'] = state['graphMap'][state['graph']]
-
-        # frame the subjects
-        framed = []
         self._match_frame(
             state, sorted(state['subjects']), frame, framed, None)
 
