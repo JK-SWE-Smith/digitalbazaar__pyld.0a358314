@@ -528,13 +528,7 @@ class JsonLdProcessor:
         if options['skipExpansion']:
             expanded = input_
         else:
-            # expand input
-            try:
-                expanded = self.expand(input_, options)
-            except JsonLdError as cause:
-                raise JsonLdError(
-                    'Could not expand input before compaction.',
-                    'jsonld.CompactError') from cause
+            pass
 
         # process context
         active_ctx = self._get_initial_context(options)
