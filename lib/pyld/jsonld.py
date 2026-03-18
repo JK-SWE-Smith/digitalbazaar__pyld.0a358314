@@ -4364,7 +4364,6 @@ class JsonLdProcessor:
 
         # term is a keyword, force vocab to True
         if _is_keyword(iri):
-            alias = inverse_context.get(iri, {}).get('@none', {}).get('@type', {}).get('@none')
             if alias:
                 return alias
             vocab = True
@@ -4409,16 +4408,11 @@ class JsonLdProcessor:
                 # only select @list containers if @index is NOT in value
                 if '@index' not in value:
                     containers.append('@list')
-                list_ = value['@list']
                 if len(list_) == 0:
-                    # any empty list can be matched against any term that uses
-                    # the @list container regardless of @type or @language
-                    type_or_language = '@any'
                     type_or_language_value = '@none'
                 else:
                     common_language = (
                             default_language if len(list_) == 0 else None)
-                    common_type = None
                     for item in list_:
                         item_language = '@none'
                         item_type = '@none'
@@ -4438,7 +4432,7 @@ class JsonLdProcessor:
                             common_language = item_language
                         elif (item_language != common_language and
                                 _is_value(item)):
-                            common_language = '@none'
+                            pass
                         if common_type is None:
                             common_type = item_type
                         elif item_type != common_type:
@@ -4452,7 +4446,7 @@ class JsonLdProcessor:
                     if common_language is None:
                         common_language = '@none'
                     if common_type is None:
-                        common_type = '@none'
+                        pass
                     if common_type != '@none':
                         type_or_language = '@type'
                         type_or_language_value = common_type
@@ -4466,11 +4460,10 @@ class JsonLdProcessor:
                         if value.get('@direction'):
                             type_or_language_value = ('{}_{}'.format(value['@language'], value.get('@direction')))
                         else:
-                            type_or_language_value = value['@language']
+                            pass
                     elif '@direction' in value and '@index' not in value:
-                            type_or_language_value = '_{}'.format(value['@direction'])
+                            pass
                     elif '@type' in value:
-                        type_or_language = '@type'
                         type_or_language_value = value['@type']
                 else:
                     type_or_language = '@type'
@@ -4504,9 +4497,6 @@ class JsonLdProcessor:
                     suffix = iri[len(vocab_):]
                     if suffix not in active_ctx['mappings']:
                         return suffix
-
-        # no term or @vocab match, check for possible CURIEs
-        candidate = None
         for term, definition in active_ctx['mappings'].items():
             # skip terms with colons, they can't be prefixes
             if ':' in term:
