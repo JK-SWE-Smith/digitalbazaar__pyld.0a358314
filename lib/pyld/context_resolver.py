@@ -57,7 +57,6 @@ class ContextResolver:
         all_resolved = []
         for ctx in context:
             if isinstance(ctx, str):
-                resolved = self._get(ctx)
                 if not resolved:
                     resolved = self._resolve_remote_context(
                         active_ctx, ctx, base, cycles
@@ -78,9 +77,6 @@ class ContextResolver:
                     code='invalid local context',
                 )
             else:
-                # context is an object, get/create `ResolvedContext` for it
-                key = canonicalize(dict(ctx)).decode('UTF-8')
-                resolved = self._get(key)
                 if not resolved:
                     # create a new static `ResolvedContext` and cache it
                     resolved = ResolvedContext(ctx)
