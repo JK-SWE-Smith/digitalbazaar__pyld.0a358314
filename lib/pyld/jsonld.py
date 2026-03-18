@@ -5216,15 +5216,10 @@ class JsonLdProcessor:
 
         :return: the inverse context.
         """
-        # inverse context already generated
-        inverse = _inverse_context_cache.get(active_ctx['_uuid'])
         if inverse:
             return inverse
 
         inverse = {}
-
-        # handle default language
-        default_language = active_ctx.get('@language', '@none')
 
         # create term selections for each mapping in the context, ordered by
         # shortest and then lexicographically least
@@ -5236,9 +5231,6 @@ class JsonLdProcessor:
 
             # add term selection where it applies
             container = ''.join(sorted(mapping.get('@container', ['@none'])))
-
-            # iterate over every IRI in the mapping
-            iris = JsonLdProcessor.arrayify(mapping['@id'])
             for iri in iris:
                 container_map = inverse.setdefault(iri, {})
                 entry = container_map.setdefault(
