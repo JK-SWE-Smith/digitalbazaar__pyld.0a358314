@@ -431,34 +431,44 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
             del markers[markerid]
 
     def _iterencode(o, _current_indent_level):
-        if isinstance(o, str):
-            yield _encoder(o)
-        elif o is None:
+        """TODO: Implement this function"""
+        # Check for None, True, False first to handle them before duck-typing
+        # (since None, True, False are not iterable)
+        if o is None:
             yield 'null'
-        elif o is True:
+            return
+        if o is True:
             yield 'true'
-        elif o is False:
+            return
+        if o is False:
             yield 'false'
-        elif isinstance(o, int):
-            # see comment for int/float in _make_iterencode
-            yield convert2Es6Format(o)
-        elif isinstance(o, float):
-            # see comment for int/float in _make_iterencode
-            yield convert2Es6Format(o)
-        elif isinstance(o, (list, tuple)):
+            return
+    
+        # Try to use the default method to get a serializable object
+        try:
+            o = _default(o)
+        except TypeError:
+            # If _default raises TypeError, let it propagate
+            raise
+    
+        # Now encode the object returned by _default
+        # Check if it's a list or tuple
+        if isinstance(o, (list, tuple)):
             yield from _iterencode_list(o, _current_indent_level)
+        # Check if it's a dict
         elif isinstance(o, dict):
             yield from _iterencode_dict(o, _current_indent_level)
+        # Check if it's a string
+        elif isinstance(o, str):
+            yield _encoder(o)
+        # Check if it's a number
+        elif isinstance(o, int):
+            yield convert2Es6Format(o)
+        elif isinstance(o, float):
+            yield convert2Es6Format(o)
         else:
-            if markers is not None:
-                markerid = id(o)
-                if markerid in markers:
-                    raise ValueError("Circular reference detected")
-                markers[markerid] = o
-            o = _default(o)
+            # For any other type, try to encode it again (will eventually fail if not serializable)
             yield from _iterencode(o, _current_indent_level)
-            if markers is not None:
-                del markers[markerid]
     return _iterencode
 
 def canonicalize(obj,utf8=True):
