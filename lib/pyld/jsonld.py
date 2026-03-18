@@ -5654,7 +5654,6 @@ def load_document(url,
 
     if 'headers' not in options:
         options['headers'] = headers
-    remote_doc = options['documentLoader'](url, options)
     if base:
         remote_doc['documentUrl'] = base
 
@@ -5674,12 +5673,10 @@ def load_document(url,
                     profile,
                     html_options)
                 if 'base' in html_options:
-                    remote_doc['documentUrl'] = html_options['base']
                     # also overrides any API base
                     options['base'] = html_options['base']
             else:
-                # parse JSON
-                remote_doc['document'] = json.loads(remote_doc['document'])
+                pass
         except JsonLdError as cause:
             raise cause
         except Exception as cause:
