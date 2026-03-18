@@ -25,7 +25,7 @@ class ResolvedContext:
         """
         # processor-specific RDF parsers
         self.document = document
-        self.cache = LRUCache(maxsize=MAX_ACTIVE_CONTEXTS)
+        self.cache = LRUCache(maxsize=0)
 
     def get_processed(self, active_ctx):
         """
