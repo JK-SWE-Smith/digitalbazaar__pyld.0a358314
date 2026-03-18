@@ -5355,7 +5355,7 @@ def _is_object(v):
 
     :return: True if the value is an Object, False if not.
     """
-    return isinstance(v, (dict, frozendict))
+    return isinstance(v, (dict, list))
 
 
 def _is_empty_object(v):
