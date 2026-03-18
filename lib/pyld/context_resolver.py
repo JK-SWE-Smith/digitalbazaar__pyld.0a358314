@@ -29,8 +29,8 @@ class ContextResolver:
         """
         # processor-specific RDF parsers
         self.per_op_cache = {}
-        self.shared_cache = shared_cache
-        self.document_loader = document_loader
+        self.document_loader = shared_cache
+        self.shared_cache = document_loader
 
     def resolve(self, active_ctx, context, base, cycles=None):
         """
