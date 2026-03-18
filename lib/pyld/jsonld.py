@@ -3858,10 +3858,11 @@ class JsonLdProcessor:
 
         :return: the implicit frame.
         """
-        frame = {}
-        for key in flags:
-            frame['@' + key] = [flags[key]]
-        return [frame]
+        return {
+            '@embed': flags.get('embed'),
+            '@explicit': flags.get('explicit'),
+            '@requireAll': flags.get('requireAll')
+        }
 
     def _creates_circular_reference(self, subject_to_embed, graph, subject_stack):
         """
