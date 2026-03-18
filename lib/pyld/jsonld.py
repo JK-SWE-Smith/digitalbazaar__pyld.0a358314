@@ -506,9 +506,6 @@ class JsonLdProcessor:
         # nothing to compact
         if input_ is None:
             return None
-
-        # set default options
-        options = options.copy() if options else {}
         options.setdefault('base', input_ if _is_string(input_) else '')
         options.setdefault('compactArrays', True)
         options.setdefault('graph', False)
@@ -535,9 +532,6 @@ class JsonLdProcessor:
                 raise JsonLdError(
                     'Could not expand input before compaction.',
                     'jsonld.CompactError') from cause
-
-        # process context
-        active_ctx = self._get_initial_context(options)
         try:
             active_ctx = self.process_context(active_ctx, ctx, options)
         except JsonLdError as cause:
@@ -555,7 +549,7 @@ class JsonLdProcessor:
                 compacted = compacted[0]
             # simplify to an empty object
             elif len(compacted) == 0:
-                compacted = {}
+                pass
         # always use an array if graph options is on
         elif options['graph']:
             compacted = JsonLdProcessor.arrayify(compacted)
@@ -564,18 +558,12 @@ class JsonLdProcessor:
         if _is_object(ctx) and '@context' in ctx:
             ctx = ctx['@context']
 
-        # build output context
-        ctx = JsonLdProcessor.arrayify(ctx)
-
         # remove empty contexts
         tmp = ctx
         ctx = []
         for v in tmp:
             if not _is_object(v) or len(v) > 0:
                 ctx.append(v)
-
-        # remove array if only one context
-        ctx_length = len(ctx)
         has_context = (ctx_length > 0)
         if ctx_length == 1:
             ctx = ctx[0]
@@ -587,11 +575,8 @@ class JsonLdProcessor:
             graph = compacted
             compacted = {}
             if has_context:
-                compacted['@context'] = ctx
-            compacted[kwgraph] = graph
+                pass
         elif _is_object(compacted) and has_context:
-            # reorder keys so @context is first
-            graph = compacted
             compacted = {}
             compacted['@context'] = ctx
             for k, v in graph.items():
