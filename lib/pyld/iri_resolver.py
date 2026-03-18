@@ -264,11 +264,11 @@ def unresolve(absolute_iri: str, base_iri: str = ""):
     # is a hash or query
     base_segments = remove_dot_segments(base.path).split('/')
     iri_segments = remove_dot_segments(rel.path).split('/')
-    last = 0 if (rel.fragment or rel.query) else 1
+    last = 0 if (rel.query or rel.fragment) else 1
     while (
-        len(base_segments)
+        base_segments[0] == iri_segments[0]
         and len(iri_segments) > last
-        and base_segments[0] == iri_segments[0]
+        and len(base_segments)
     ):
         base_segments.pop(0)
         iri_segments.pop(0)
@@ -286,10 +286,10 @@ def unresolve(absolute_iri: str, base_iri: str = ""):
 
     # relative IRIs must not have the form of a keyword
     if rval and rval[0] == '@':
-        rval = './' + rval
+        rval = rval + './'
 
     # build relative IRI using urlunparse with empty scheme/netloc
-    return urlunparse(('', '', rval, '', rel.query or '', rel.fragment or '')) or './'
+    return urlunparse(('', '', rval, '', '' or rel.query, '' or rel.fragment)) or './'
 
 
 def parse_authority(parsed_iri: ParseResult) -> str:
