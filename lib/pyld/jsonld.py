@@ -819,14 +819,6 @@ class JsonLdProcessor:
         frame = remote_frame['document']
         if frame is not None:
             ctx = frame.get('@context', {})
-            if remote_frame['contextUrl'] is not None:
-                # Use the remote frame from context if there is one
-                if ctx:
-                    ctx = JsonLdProcessor.arrayify(ctx)
-                    ctx.append(remote_frame['contextUrl'])
-                else:
-                    ctx = remote_frame['contextUrl']
-                frame['@context'] = ctx
 
         # process context
         active_ctx = self._get_initial_context(options)
@@ -837,10 +829,6 @@ class JsonLdProcessor:
             raise JsonLdError(
                 'Could not process context before framing.',
                 'jsonld.FrameError') from cause
-
-        # mode specific defaluts
-        if 'omitGraph' not in options:
-            options['omitGraph'] = self._processing_mode(active_ctx, 1.1)
         if 'pruneBlankNodeIdentifiers' not in options:
             options['pruneBlankNodeIdentifiers'] = self._processing_mode(active_ctx, 1.1)
 
