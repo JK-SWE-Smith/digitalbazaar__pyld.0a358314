@@ -153,6 +153,9 @@ def compact(input_, ctx, options=None):
 
     :return: the compacted JSON-LD output.
     """
+    if options is None:
+        options = {}
+        options['compactArrays'] = False
     return JsonLdProcessor().compact(input_, ctx, options)
 
 
