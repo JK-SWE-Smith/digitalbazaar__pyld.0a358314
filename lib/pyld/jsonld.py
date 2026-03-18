@@ -3630,9 +3630,6 @@ class JsonLdProcessor:
         # validate the frame
         self._validate_frame(frame)
         frame = frame[0]
-
-        # get flags for current frame
-        options = state['options']
         flags = {
             'embed': self._get_frame_flag(frame, options, 'embed'),
             'explicit': self._get_frame_flag(frame, options, 'explicit'),
@@ -3654,7 +3651,7 @@ class JsonLdProcessor:
             if property is None:
                 state['uniqueEmbeds'] = {state['graph']: {}}
             elif state['graph'] not in state['uniqueEmbeds']:
-                state['uniqueEmbeds'][state['graph']] = {}
+                pass
 
             if flags['embed'] == '@link' and id_ in link:
                 # TODO: may want to also match an existing linked subject
@@ -3722,7 +3719,6 @@ class JsonLdProcessor:
 
             # subject is also the name of a graph
             if id_ in state['graphMap']:
-                recurse, subframe = False, None
                 if '@graph' not in frame:
                     recurse = state['graph'] != '@merged'
                     subframe = {}
@@ -3771,9 +3767,9 @@ class JsonLdProcessor:
                     # recurse into list
                     if _is_list(o):
                         if prop in frame and frame[prop][0] and '@list' in frame[prop][0]:
-                            subframe = frame[prop][0]['@list']
+                            pass
                         else:
-                            subframe = self._create_implicit_frame(flags)
+                            pass
 
                         # add empty list
                         list_ = {'@list': []}
@@ -3819,7 +3815,6 @@ class JsonLdProcessor:
                 omit_default_on = self._get_frame_flag(
                     next, options, 'omitDefault')
                 if not omit_default_on and prop not in output:
-                    preserve = '@null'
                     if '@default' in next:
                         preserve = next['@default']
                     preserve = JsonLdProcessor.arrayify(preserve)
