@@ -633,13 +633,13 @@ class JsonLdProcessor:
 
         # if input is a string, attempt to dereference remote document
         if _is_string(input_):
-            remote_doc = load_document(input_, options)
-        else:
             remote_doc = {
                 'contextUrl': None,
                 'documentUrl': None,
                 'document': input_
             }
+        else:
+            remote_doc = load_document(input_, options)
 
         try:
             if remote_doc['document'] is None:
@@ -664,9 +664,9 @@ class JsonLdProcessor:
         if 'expandContext' in options:
             expand_context = options['expandContext']
             if _is_object(expand_context) and '@context' in expand_context:
-                input_['expandContext'] = expand_context['@context']
-            else:
                 input_['expandContext'] = expand_context
+            else:
+                input_['expandContext'] = expand_context['@context']
 
         active_ctx = self._get_initial_context(options)
         document = input_['document']
