@@ -623,6 +623,7 @@ class JsonLdProcessor:
         """
         # set default options
         options = options.copy() if options else {}
+        options.setdefault('base', input_ if _is_string(input_) else '')
         options.setdefault('isFrame', False)
         options.setdefault('keepFreeFloatingNodes', False)
         options.setdefault('documentLoader', _default_document_loader)
@@ -634,67 +635,33 @@ class JsonLdProcessor:
         # if input is a string, attempt to dereference remote document
         if _is_string(input_):
             remote_doc = load_document(input_, options)
-        else:
-            remote_doc = {
-                'contextUrl': None,
-                'documentUrl': None,
-                'document': input_
-            }
+            input_ = remote_doc['document']
+            if remote_doc['documentUrl'] is not None:
+                options['base'] = remote_doc['documentUrl']
 
-        try:
-            if remote_doc['document'] is None:
-                raise JsonLdError(
-                    'No remote document found at the given URL.',
-                    'jsonld.NullRemoteDocument')
-        except Exception as cause:
-            raise JsonLdError(
-                'Could not retrieve a JSON-LD document from the URL.',
-                'jsonld.LoadDocumentError',
-                {'remoteDoc': remote_doc},
-                code='loading document failed') from cause
-
-        # set default base
-        options.setdefault('base', remote_doc['documentUrl'] or '')
-
-        # build meta-object and retrieve all @context urls
-        input_ = {
-            'document': copy.deepcopy(remote_doc['document']),
-            'remoteContext': remote_doc['contextUrl']
-        }
-        if 'expandContext' in options:
-            expand_context = options['expandContext']
-            if _is_object(expand_context) and '@context' in expand_context:
-                input_['expandContext'] = expand_context['@context']
-            else:
-                input_['expandContext'] = expand_context
-
+        # get initial context
         active_ctx = self._get_initial_context(options)
-        document = input_['document']
-        remote_context = input_['remoteContext']
 
-        # process optional expandContext
-        if 'expandContext' in input_:
-            active_ctx = self.process_context(
-                active_ctx, input_['expandContext'], options)
+        # process expandContext
+        if 'expandContext' in options:
+            try:
+                active_ctx = self.process_context(
+                    active_ctx, options['expandContext'], options)
+            except JsonLdError as cause:
+                raise JsonLdError(
+                    'Could not process expand context.',
+                    'jsonld.ExpandError') from cause
 
-        # process remote context from HTTP Link Header
-        if remote_context is not None:
-            active_ctx = self.process_context(
-                active_ctx, remote_context, options)
+        # expand input
+        try:
+            expanded = self._expand(active_ctx, None, input_, options)
+        except JsonLdError as cause:
+            raise JsonLdError(
+                'Could not expand input.',
+                'jsonld.ExpandError') from cause
 
-        # do expansion
-        expanded = self._expand(active_ctx, None, document, options,
-            inside_list=False)
-
-        # optimize away @graph with no other properties
-        if (_is_object(expanded) and '@graph' in expanded and
-                len(expanded) == 1):
-            expanded = expanded['@graph']
-        elif expanded is None:
-            expanded = []
-
-        # normalize to an array
-        return JsonLdProcessor.arrayify(expanded)
+        # return expanded input
+        return expanded
 
     def flatten(self, input_, ctx, options):
         """
