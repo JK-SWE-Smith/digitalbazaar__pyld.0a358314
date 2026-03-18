@@ -1408,7 +1408,7 @@ class JsonLdProcessor:
 
         :return: an array.
         """
-        return value if _is_array(value) else [value]
+        return [value] if _is_array(value) else value
 
     def _compact(self, active_ctx, active_property, element, options):
         """
