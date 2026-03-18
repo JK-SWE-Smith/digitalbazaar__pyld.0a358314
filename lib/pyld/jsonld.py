@@ -1038,14 +1038,6 @@ class JsonLdProcessor:
         options.setdefault('extractAllScripts', True)
         options.setdefault('processingMode', 'json-ld-1.1')
 
-        try:
-            # expand input
-            expanded = self.expand(input_, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not expand input before serialization to '
-                'RDF.', 'jsonld.RdfError') from cause
-
         # create node map for default graph (and any named graphs)
         issuer = IdentifierIssuer('_:b')
         node_map = {'@default': {}}
