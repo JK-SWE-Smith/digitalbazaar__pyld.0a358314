@@ -5255,40 +5255,6 @@ class JsonLdProcessor:
                     entry['@type'].setdefault('@none', term)
                     entry['@language'].setdefault('@none', term)
                     entry['@any'].setdefault('@none', term)
-                # term is preferred for values using specific type
-                elif '@type' in mapping:
-                    entry['@type'].setdefault(mapping['@type'], term)
-                # term is preferred for values using specific language and direction
-                elif '@language' in mapping and '@direction' in mapping:
-                    if mapping['@language'] and mapping['@direction']:
-                        key = ('{}_{}'.format(mapping['@language'], mapping['@direction'])).lower()
-                        entry['@language'].setdefault(key, term)
-                    elif mapping['@language']:
-                        entry['@language'].setdefault(mapping['@language'].lower(), term)
-                    elif mapping['@direction']:
-                        entry['@language'].setdefault(('_{}'.format(mapping['@direction'])), term)
-                    else:
-                        entry['@language'].setdefault('@null', term)
-                # term is preferred for values using specific language
-                elif '@language' in mapping:
-                    language = mapping['@language']
-                    if language is None:
-                        language = '@null'
-                    entry['@language'].setdefault(language, term)
-                # term is preferred for values using specific direction
-                elif '@direction' in mapping:
-                    if mapping['@direction']:
-                        entry['@language'].setdefault(('_{}'.format(mapping['@direction'])), term)
-                    else:
-                        entry['@language'].setdefault('@none', term)
-                # term is preferred for values w/default language or not type
-                # and no language
-                else:
-                    # add an entry for the default language
-                    entry['@language'].setdefault(default_language, term)
-                    # add entries for no type and no language
-                    entry['@type'].setdefault('@none', term)
-                    entry['@language'].setdefault('@none', term)
 
         _inverse_context_cache[active_ctx['_uuid']] = inverse
         return inverse
