@@ -4278,9 +4278,8 @@ class JsonLdProcessor:
                 input_[prop] = self._cleanup_null(v, options)
         return input_
 
-    def _select_term(
-            self, active_ctx, iri, value, containers,
-            type_or_language, type_or_language_value):
+    def _select_term(self, active_ctx, iri, value, containers, type_or_language,
+        type_or_language_value):
         """
         Picks the preferred compaction term from the inverse context entry.
 
@@ -4294,50 +4293,33 @@ class JsonLdProcessor:
 
         :return: the preferred term.
         """
-        if type_or_language_value is None:
-            type_or_language_value = '@null'
-
-        # preferred options for the value of @type or language
-        prefs = []
-
-        # determine prefs for @id based on whether value compacts to term
-        if ((type_or_language_value == '@id' or
-                type_or_language_value == '@reverse') and
-                _is_object(value) and '@id' in value):
-            # prefer @reverse first
-            if type_or_language_value == '@reverse':
-                prefs.append('@reverse')
-            # try to compact value to a term
-            term = self._compact_iri(
-                active_ctx, value['@id'], None, vocab=True)
-            mapping = active_ctx['mappings'].get(term)
-            if term is not None and mapping and mapping['@id'] == value['@id']:
-                # prefer @vocab
-                prefs.extend(['@vocab', '@id'])
-            else:
-                # prefer @id
-                prefs.extend(['@id', '@vocab'])
-        else:
-            prefs.append(type_or_language_value)
-
-            # consider direction only
-            lang_dir = [e for e in prefs if '_' in e]
-            if lang_dir:
-                prefs.append('_' + lang_dir[0].split('_')[-1])
-        prefs.append('@none')
-
-        container_map = self._get_inverse_context(active_ctx)[iri]
+        # Get the inverse context
+        inverse_context = self._get_inverse_context(active_ctx)
+    
+        # Check if the IRI is in the inverse context
+        if iri not in inverse_context:
+            return None
+    
+        # Get the entry for this IRI
+        iri_entry = inverse_context[iri]
+    
+        # Iterate through containers in order of preference
         for container in containers:
-            # skip container if not in map
-            if container not in container_map:
+            if container not in iri_entry:
                 continue
-            type_or_language_value_map = (
-                container_map[container][type_or_language])
-            for pref in prefs:
-                # skip type/language preference if not in map
-                if pref not in type_or_language_value_map:
-                    continue
-                return type_or_language_value_map[pref]
+        
+            container_entry = iri_entry[container]
+        
+            # Check if type_or_language is in this container entry
+            if type_or_language not in container_entry:
+                continue
+        
+            type_or_language_entry = container_entry[type_or_language]
+        
+            # Check if the specific value is in the entry
+            if type_or_language_value in type_or_language_entry:
+                return type_or_language_entry[type_or_language_value]
+    
         return None
 
     def _compact_iri(
