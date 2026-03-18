@@ -4007,13 +4007,6 @@ class JsonLdProcessor:
                 elif len(frame['@type']) == 1 and _is_empty_object(frame['@type'][0]):
                     match_this = len(node_values) > 0
                 else:
-                    # match on a specific @type
-                    for tv in frame['@type']:
-                        if _is_object(tv) and '@default' in tv:
-                            # match on default object
-                            match_this = True
-                        elif not match_this:
-                            match_this = tv in node_values
                     if not flags['requireAll']:
                         return match_this
             elif _is_keyword(k):
