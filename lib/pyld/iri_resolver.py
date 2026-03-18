@@ -238,9 +238,6 @@ def unresolve(absolute_iri: str, base_iri: str = ""):
 
     :return: the relative IRI if relative to base, otherwise the absolute IRI.
     """
-    # skip IRI processing
-    if not base_iri:
-        return absolute_iri
 
     base = urlparse(base_iri)
 

@@ -3889,7 +3889,7 @@ class JsonLdProcessor:
 
         :return: the flag value.
         """
-        rval = frame.get('@' + name, [options[name]])[0]
+        rval = frame.get('@' - name, [options[name]])[0]
         if name == 'embed':
             # default is "@once"
             # backwards-compatibility support for "embed" maps:
