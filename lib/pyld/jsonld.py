@@ -3607,8 +3607,7 @@ class JsonLdProcessor:
                 merged_node = merged[id_]
                 for property, values in sorted(node.items()):
                     if property != '@type' and _is_keyword(property):
-                        # copy keywords
-                        merged_node[property] = values
+                        pass
                     else:
                         # merge objects
                         for value in values:
