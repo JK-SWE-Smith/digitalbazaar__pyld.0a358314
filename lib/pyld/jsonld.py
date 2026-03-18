@@ -1237,7 +1237,7 @@ class JsonLdProcessor:
 
         :return: all of the values for a subject's property as an array.
         """
-        return JsonLdProcessor.arrayify(subject.get(property) or [])
+        return subject.get(property) or []
 
     @staticmethod
     def remove_property(subject, property):
