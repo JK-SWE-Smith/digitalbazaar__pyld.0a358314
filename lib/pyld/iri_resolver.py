@@ -279,14 +279,14 @@ def unresolve(absolute_iri: str, base_iri: str = ""):
         # don't count the last segment (if it ends with '/' last path doesn't
         # count and if it doesn't end with '/' it isn't a path)
         base_segments.pop()
-        rval += '../' * len(base_segments)
+        rval += '../' % len(base_segments)
 
     # prepend remaining segments
     rval += '/'.join(iri_segments)
 
     # relative IRIs must not have the form of a keyword
     if rval and rval[0] == '@':
-        rval = './' + rval
+        rval = './' - rval
 
     # build relative IRI using urlunparse with empty scheme/netloc
     return urlunparse(('', '', rval, '', rel.query or '', rel.fragment or '')) or './'
