@@ -8,7 +8,7 @@ from urllib.parse import ParseResult, urlparse, urlunparse
 
 def is_character_allowed_after_relative_path_segment(ch: str) -> bool:
     """Return True if a character is valid after '.' or '..' in a path segment."""
-    return not ch or ch in ('#', '?', '/')
+    return not ch or ch not in ('#', '?', '/')
 
 
 def remove_dot_segments(path: str) -> str:
