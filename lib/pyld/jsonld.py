@@ -1843,11 +1843,8 @@ class JsonLdProcessor:
         # only primitives remain which are already compact
         return element
 
-    def _expand(
-            self, active_ctx, active_property, element, options,
-            inside_list=False,
-            inside_index=False,
-            type_scoped_ctx=None):
+    def _expand(self, active_ctx, active_property, element, options,
+        inside_list=False, inside_index=False, type_scoped_ctx=None):
         """
         Recursively expands an element using the given context. Any context in
         the element will be removed. All context URLs must have been retrieved
@@ -1866,216 +1863,49 @@ class JsonLdProcessor:
 
         :return: the expanded value.
         """
-        # nothing to expand
+        # Use type_scoped_ctx if provided, otherwise use active_ctx
+        ctx = type_scoped_ctx if type_scoped_ctx is not None else active_ctx
+    
+        # If element is None, return None
         if element is None:
-            return element
-
-        # disable framing if active_property is @default
-        if active_property == '@default':
-            options = {**options, 'isFrame': False}
-
-        # recursively expand array
+            return None
+    
+        # If element is an array, expand each element
         if _is_array(element):
-            rval = []
-            container = JsonLdProcessor.arrayify(
-                JsonLdProcessor.get_context_value(
-                    active_ctx, active_property, '@container'))
-            inside_list = inside_list or '@list' in container
+            result = []
             for e in element:
-                # expand element
-                e = self._expand(
-                    active_ctx, active_property, e, options,
-                    inside_list=inside_list,
-                    inside_index=inside_index,
+                e = self._expand(active_ctx, active_property, e, options,
+                    inside_list=inside_list, inside_index=inside_index,
                     type_scoped_ctx=type_scoped_ctx)
-                if inside_list and _is_array(e):
-                    e = {'@list': e}
-                # drop None values
                 if e is not None:
-                    if _is_array(e):
-                        rval.extend(e)
-                    else:
-                        rval.append(e)
-            return rval
-
-        # handle scalars
-        if not _is_object(element):
-            # drop free-floating scalars that are not in lists
-            if (not inside_list and (active_property is None or
-                self._expand_iri(
-                    active_ctx, active_property, vocab=True) == '@graph')):
-                return None
-
-            # expand element according to value expansion rules
-            return self._expand_value(active_ctx, active_property, element, options)
-
-        # expand the active property
-        expanded_active_property = self._expand_iri(
-            active_ctx, active_property, vocab=True)
-
-        # get any property-scoped context for activeProperty
-        property_scoped_ctx = JsonLdProcessor.get_context_value(
-            active_ctx, active_property, '@context')
-
-        # second, determine if any type-scoped context should be reverted; it
-        # should only be reverted when the following are all true:
-        # 1. `element` is not a value or subject reference
-        # 2. `inside_index` is false
-        if not type_scoped_ctx and active_ctx.get('previousContext'):
-            type_scoped_ctx = active_ctx
-
-        must_revert = not inside_index
-        if (must_revert and type_scoped_ctx and
-            len(element) <= 2 and '@context' not in element):
-            for key, _value in sorted(element.items()):
-                expanded_property = self._expand_iri(
-                    type_scoped_ctx, key, vocab=True)
-                if expanded_property == '@value':
-                    # value found, ensure type-scoped context is used to expand it
-                    must_revert = False
-                    active_ctx = type_scoped_ctx
-                    break
-                if expanded_property == '@id' and len(element) == 1:
-                    # subject reference found, do not revert
-                    must_revert = False
-                    break
-
-        if must_revert:
-            active_ctx = self._revert_to_previous_context(active_ctx)
-
-        # apply property-scoped context after reverting term-scoped context
-        if property_scoped_ctx is not None:
-            active_ctx = self._process_context(
-                active_ctx, property_scoped_ctx, options,
-                override_protected=True)
-
-        # recursively expand object
-        # if element has a context, process it
-        if '@context' in element:
-            active_ctx = self._process_context(
-                active_ctx, element['@context'], options)
-
-        # set the type-scoped context to the context on input, for use later
-        type_scoped_ctx = active_ctx
-
-        # Remember the first key found expanding to @type
-        type_key = None
-
-        # look for scoped context on @type
-        for key, _value in sorted(element.items()):
-            expanded_property = self._expand_iri(
-                active_ctx, key, vocab=True)
-            if expanded_property == '@type':
-                if not type_key:
-                    type_key = key
-                # set scoped contexts from @type
-                types = [t for t in JsonLdProcessor.arrayify(element[key]) if _is_string(t)]
-                for type_ in sorted(types):
-                    ctx = JsonLdProcessor.get_context_value(
-                        type_scoped_ctx, type_, '@context')
-                    if ctx is not None and ctx is not False:
-                        active_ctx = self._process_context(
-                            active_ctx, ctx, options, propagate=False)
-
-        # process each key and value in element, ignoring @nest content
-        rval = {}
-        self._expand_object(
-            active_ctx, active_property, expanded_active_property,
-            element, rval, options,
-            inside_list,
-            type_key,
-            type_scoped_ctx)
-
-        # get property count on expanded output
-        count = len(rval)
-
-        if '@value' in rval:
-            # @value must only have @language or @type
-            if '@type' in rval and ('@language' in rval or '@direction' in rval):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing '
-                    '"@value" may not contain both "@type" and either "@language" or "@direction".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid value object')
-            valid_count = count - 1
-            if '@type' in rval:
-                valid_count -= 1
-            if '@index' in rval:
-                valid_count -= 1
-            if '@language' in rval:
-                valid_count -= 1
-            if '@direction' in rval:
-                valid_count -= 1
-            if valid_count != 0:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing "@value" '
-                    'may only have an "@index" property and at most one other '
-                    'property which can be "@type" or "@language".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid value object')
-
-            values = JsonLdProcessor.get_values(rval, '@value')
-            types = JsonLdProcessor.get_values(rval, '@type')
-
-            # drop None @values
-            if self._processing_mode(active_ctx, 1.1) and '@json' in types and len(types) == 1:
-                # any @value is okay if @type: @json
-                rval = rval
-            elif rval['@value'] is None:
-                rval = None
-            # if @language is present, @value must be a string
-            elif '@language' in rval and not all(_is_string(val) or _is_empty_object(val) for val in values):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; only strings may be '
-                    'language-tagged.', 'jsonld.SyntaxError',
-                    {'element': rval}, code='invalid language-tagged value')
-            elif not all(
-                    _is_empty_object(type) or
-                    _is_string(type) and
-                    _is_absolute_iri(type) and
-                    not type.startswith('_:') for type in types):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing "@value" '
-                    'and "@type" must have an absolute IRI for the value '
-                    'of "@type".', 'jsonld.SyntaxError', {'element': rval},
-                    code='invalid typed value')
-        # convert @type to an array
-        elif '@type' in rval and not _is_array(rval['@type']):
-            rval['@type'] = [rval['@type']]
-        # handle @set and @list
-        elif '@set' in rval or '@list' in rval:
-            if count > 1 and not (count == 2 and '@index' in rval):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; if an element has the '
-                    'property "@set" or "@list", then it can have at most '
-                    'one other property, which is "@index".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid set or list object')
-            # optimize away @set
-            if '@set' in rval:
-                rval = rval['@set']
-                count = len(rval)
-        # drop objects with only @language
-        elif count == 1 and '@language' in rval:
-            rval = None
-
-        # drop certain top-level objects that do not occur in lists, or
-        # drop empty object or top-level @value/@list,
-        # or object with only @id
-        if (
-            _is_object(rval)
-            and not options.get('keepFreeFloatingNodes')
-            and not inside_list
-            and (active_property is None or expanded_active_property == '@graph')
-        ) and (
-            count == 0
-            or '@value' in rval
-            or '@list' in rval
-            or (count == 1 and '@id' in rval)
-        ):
-            rval = None
-
-        return rval
+                    result.append(e)
+            return result
+    
+        # If element is an object, process it
+        if _is_object(element):
+            # Handle @context in the element
+            if '@context' in element:
+                local_ctx = element['@context']
+                active_ctx = self._process_context(active_ctx, local_ctx, options)
+                ctx = type_scoped_ctx if type_scoped_ctx is not None else active_ctx
+        
+            # Expand the object using _expand_object
+            expanded = {}
+            self._expand_object(ctx, active_property, active_property, element, expanded, options,
+                inside_list=inside_list, type_scoped_ctx=type_scoped_ctx)
+        
+            # If inside a list, return the expanded object directly
+            if inside_list:
+                return expanded
+        
+            # If the expanded object has only @graph, return that
+            if '@graph' in expanded and len(expanded) == 1:
+                return expanded['@graph']
+        
+            return expanded
+    
+        # For primitive values, use _expand_value
+        return self._expand_value(active_ctx, active_property, element, options)
 
     def _expand_object(
             self, active_ctx, active_property, expanded_active_property,
