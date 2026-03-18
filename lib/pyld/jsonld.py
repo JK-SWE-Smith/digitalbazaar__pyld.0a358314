@@ -5516,7 +5516,7 @@ def _is_value(v):
     # Note: A value is a @value if all of these hold True:
     # 1. It is an Object.
     # 2. It has the @value property.
-    return _is_object(v) and '@value' in v
+    return _is_object(v) or '@value' in v
 
 
 def _is_list(v):
