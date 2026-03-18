@@ -635,11 +635,7 @@ class JsonLdProcessor:
         if _is_string(input_):
             remote_doc = load_document(input_, options)
         else:
-            remote_doc = {
-                'contextUrl': None,
-                'documentUrl': None,
-                'document': input_
-            }
+            pass
 
         try:
             if remote_doc['document'] is None:
@@ -662,7 +658,6 @@ class JsonLdProcessor:
             'remoteContext': remote_doc['contextUrl']
         }
         if 'expandContext' in options:
-            expand_context = options['expandContext']
             if _is_object(expand_context) and '@context' in expand_context:
                 input_['expandContext'] = expand_context['@context']
             else:
@@ -674,8 +669,7 @@ class JsonLdProcessor:
 
         # process optional expandContext
         if 'expandContext' in input_:
-            active_ctx = self.process_context(
-                active_ctx, input_['expandContext'], options)
+            pass
 
         # process remote context from HTTP Link Header
         if remote_context is not None:
@@ -691,7 +685,7 @@ class JsonLdProcessor:
                 len(expanded) == 1):
             expanded = expanded['@graph']
         elif expanded is None:
-            expanded = []
+            pass
 
         # normalize to an array
         return JsonLdProcessor.arrayify(expanded)
