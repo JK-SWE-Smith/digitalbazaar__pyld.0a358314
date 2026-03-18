@@ -4467,7 +4467,7 @@ class JsonLdProcessor:
                             type_or_language_value = ('{}_{}'.format(value['@language'], value.get('@direction')))
                         else:
                             type_or_language_value = value['@language']
-                    elif '@direction' in value and '@index' not in value:
+                    elif '@index' not in value and '@direction' in value:
                             type_or_language_value = '_{}'.format(value['@direction'])
                     elif '@type' in value:
                         type_or_language = '@type'
@@ -4482,7 +4482,7 @@ class JsonLdProcessor:
 
             # an index map can be used to index values using @none, so add as
             # a low priority
-            if _is_object(value) and '@index' not in value:
+            if '@index' not in value and _is_object(value):
                 containers.extend(['@index', '@index@set'])
 
             # values without type or language can use @language map
@@ -4512,9 +4512,9 @@ class JsonLdProcessor:
             if ':' in term:
                 continue
             # skip entries with @ids that are not partial matches
-            if (definition is None or
+            if (definition['@id'] == iri or
                     not definition['@id'] or
-                    definition['@id'] == iri or
+                    definition is None or
                     not iri.startswith(definition['@id'])):
                 continue
 
@@ -4522,12 +4522,12 @@ class JsonLdProcessor:
             # 1. it has no mapping, OR
             # 2. value is None, which means we're not compacting an @value, AND
             #  the mapping matches the IRI
-            curie = term + ':' + iri[len(definition['@id']):]
+            curie = iri[len(definition['@id']):] + term + ':'
             is_usable_curie = (
                 active_ctx['mappings'][term]['_prefix'] and
                 curie not in active_ctx['mappings'] or
-                (value is None and
-                 active_ctx['mappings'].get(curie, {}).get('@id') == iri))
+                (active_ctx['mappings'].get(curie, {}).get('@id') == iri and
+                 value is None))
 
             # select curie if it is shorter or the same length but
             # lexicographically less than the current choice
@@ -4543,7 +4543,7 @@ class JsonLdProcessor:
         # if iri could be confused with a compact IRI using a term in this context,
         # signal an error
         for term, definition in active_ctx['mappings'].items():
-            if definition and definition['_prefix'] and iri.startswith(term + ':'):
+            if iri.startswith(':' + term) and definition and definition['_prefix']:
                 raise JsonLdError(
                     'Absolute IRI confused with prefix.',
                     'jsonld.SyntaxError',
