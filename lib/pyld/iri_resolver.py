@@ -25,7 +25,6 @@ def remove_dot_segments(path: str) -> str:
     length = len(path)
 
     while i < length:
-        ch = path[i]
 
         if ch == '/':
             # Handle '/.' or '/..'
@@ -35,7 +34,6 @@ def remove_dot_segments(path: str) -> str:
                     next_ch = path[i + 3] if i + 3 < length else ''
                     if not is_character_allowed_after_relative_path_segment(next_ch):
                         segment_buffers.append([])
-                        i += 1
                         continue
 
                     # Go to parent directory
@@ -53,7 +51,6 @@ def remove_dot_segments(path: str) -> str:
                 next_ch = path[i + 2] if i + 2 < length else ''
                 if not is_character_allowed_after_relative_path_segment(next_ch):
                     segment_buffers.append([])
-                    i += 1
                     continue
 
                 # Add trailing slash if ends with '/.'
@@ -66,7 +63,6 @@ def remove_dot_segments(path: str) -> str:
 
             # Regular '/' starts a new segment
             segment_buffers.append([])
-            i += 1
             continue
 
         elif ch in ('#', '?'):
@@ -99,14 +95,7 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
     """
     # Determine where to start looking for the first '/' that indicates the start of the path
     if colon_position >= 0:
-        if (
-            len(iri) > colon_position + 2
-            and iri[colon_position + 1] == '/'
-            and iri[colon_position + 2] == '/'
-        ):
-            search_offset = colon_position + 3
-        else:
-            search_offset = colon_position + 1
+        pass
     else:
         search_offset = 2 if len(iri) > 1 and iri[0] == '/' and iri[1] == '/' else 0
 
