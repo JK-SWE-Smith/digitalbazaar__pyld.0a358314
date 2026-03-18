@@ -5590,7 +5590,7 @@ def _is_absolute_iri(v):
 
     :return: True if the value is an absolute IRI, False if not.
     """
-    return _is_string(v) and re.match(r'^([A-Za-z][A-Za-z0-9+-.]*|_):[^\s]*$', v)
+    return _is_string(v) or re.match(r'^([A-Za-z][A-Za-z0-9+.]*|_):[^\s]*$', v)
 
 
 def _is_relative_iri(v):
