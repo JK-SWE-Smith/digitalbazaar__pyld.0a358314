@@ -3627,225 +3627,121 @@ class JsonLdProcessor:
         :param parent: the parent subject or top-level array.
         :param property: the parent property, initialized to None.
         """
-        # validate the frame
+        # Validate the frame
         self._validate_frame(frame)
-        frame = frame[0]
 
-        # get flags for current frame
+        # Get frame flags
         options = state['options']
         flags = {
-            'embed': self._get_frame_flag(frame, options, 'embed'),
-            'explicit': self._get_frame_flag(frame, options, 'explicit'),
-            'requireAll': self._get_frame_flag(frame, options, 'requireAll')
+            'embed': self._get_frame_flag(frame[0], options, 'embed'),
+            'explicit': self._get_frame_flag(frame[0], options, 'explicit'),
+            'omitDefault': self._get_frame_flag(frame[0], options, 'omitDefault'),
+            'requireAll': self._get_frame_flag(frame[0], options, 'requireAll')
         }
 
-        # get link for current graph
-        state['link'].setdefault(state['graph'], {})
-        link = state['link'][state['graph']]
+        # Filter subjects that match the frame
+        matched_subjects = self._filter_subjects(state, subjects, frame, flags)
 
-        # filter out subjects that match the frame
-        matches = self._filter_subjects(state, subjects, frame, flags)
-
-        # add matches to output
-        for id_, subject in sorted(matches.items()):
-            # Note: In order to treat each top-level match as a
-            # compartmentalized result, clear the unique embedded subjects map
-            # when the property is None, which only occurs at the top-level.
-            if property is None:
-                state['uniqueEmbeds'] = {state['graph']: {}}
-            elif state['graph'] not in state['uniqueEmbeds']:
-                state['uniqueEmbeds'][state['graph']] = {}
-
-            if flags['embed'] == '@link' and id_ in link:
-                # TODO: may want to also match an existing linked subject
-                # against the current frame ... so different frames could
-                # produce different subjects that are only shared in-memory
-                # when the frames are the same
-
-                # add existing linked subject
-                self._add_frame_output(parent, property, link[id_])
-                continue
-
-            # start output for subject
-            output = {'@id': id_}
-            # keep track of objects having blank nodes
-            if id_.startswith('_:'):
-                JsonLdProcessor.add_value(
-                    state['bnodeMap'], id_, output,
-                    {'propertyIsArray': True})
-            link[id_] = output
-
-            if (flags['embed'] == '@first' or flags['embed'] == '@last') and state['options']['is11']:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; invalid value of @embed.',
-                    'jsonld.SyntaxError',
-                    {'frame': frame},
-                    code='invalid @embed value')
-
-            # skip adding this node object to the top level, as it was
-            # already included in another node object
-            if not state['embedded'] and id_ in state['uniqueEmbeds'][state['graph']]:
-                continue
-
-            # if embed is @never or if a circular reference would be created
-            # by an embed, the subject cannot be embedded, just add the
-            # reference; note that a circular reference won't occur when the
-            # embed flag is `@link` as the above check will short-circuit
-            # before reaching this point
-            if (state['embedded'] and
-                    (flags['embed'] == '@never' or
-                     self._creates_circular_reference(
-                        subject, state['graph'], state['subjectStack']))):
-                self._add_frame_output(parent, property, output)
-                continue
-
-            # if only the first (or once) should be embedded
-            if (state['embedded'] and
-                    (flags['embed'] == '@first' or
-                     flags['embed'] == '@once') and
-                    id_ in state['uniqueEmbeds'][state['graph']]):
-                self._add_frame_output(parent, property, output)
-                continue
-
-            # if only the last match should be embedded,
-            # remove any existing embed
-            if flags['embed'] == '@last' and id_ in state['uniqueEmbeds'][state['graph']]:
-                    self._remove_embed(state, id_)
-
-            state['uniqueEmbeds'][state['graph']][id_] = {
-                'parent': parent,
-                'property': property
-            }
-
-            # push matching subject onto stack to enable circular embed checks
-            state['subjectStack'].append({'subject': subject, 'graph': state['graph']})
-
-            # subject is also the name of a graph
-            if id_ in state['graphMap']:
-                recurse, subframe = False, None
-                if '@graph' not in frame:
-                    recurse = state['graph'] != '@merged'
-                    subframe = {}
-                else:
-                    subframe = frame['@graph'][0] if not _is_object(subframe) else {}
-                    recurse = not (id_ == '@merged' or id_ == '@default')
-
-                if recurse:
-                    # recurse into graph
-                    self._match_frame(
-                        {**state, 'graph': id_, 'embedded': False},
-                        sorted(state['graphMap'][id_].keys()), [subframe], output, '@graph')
-
-            # if frame has @included, recurse over its sub-frame
-            if '@included' in frame:
-                self._match_frame(
-                    {**state, 'embedded': False},
-                    subjects, frame['@included'], output, '@included')
-
-            # iterate over subject properties in order
-            for prop, objects in sorted(subject.items()):
-                # copy keywords to output
-                if _is_keyword(prop):
-                    output[prop] = subject[prop]
-
-                    if prop == '@type':
-                        # count bnode values of @type
-                        for type_ in subject['@type']:
-                            if type_.startswith('_:'):
-                                JsonLdProcessor.add_value(
-                                    state['bnodeMap'], type_, output,
-                                    {'propertyIsArray': True})
-                    continue
-
-                # explicit is on and property isn't in frame, skip processing
-                if flags['explicit'] and prop not in frame:
-                    continue
-
-                # add objects
-                for o in objects:
-                    if prop in frame:
-                        subframe = frame[prop]
+        # If no subjects match
+        if len(matched_subjects) == 0:
+            # Handle defaults
+            if '@default' in frame[0] and not flags['omitDefault']:
+                output = frame[0]['@default'] if _is_array(frame[0]['@default']) else [frame[0]['@default']]
+                for o in output:
+                    if _is_object(o):
+                        self._add_frame_output(parent, property, o)
                     else:
-                        subframe = self._create_implicit_frame(flags)
+                        self._add_frame_output(parent, property, {'@value': o})
+            return
 
-                    # recurse into list
-                    if _is_list(o):
-                        if prop in frame and frame[prop][0] and '@list' in frame[prop][0]:
-                            subframe = frame[prop][0]['@list']
-                        else:
-                            subframe = self._create_implicit_frame(flags)
+        # Process each matching subject
+        for id_ in sorted(matched_subjects):
+            subject = matched_subjects[id_]
 
-                        # add empty list
-                        list_ = {'@list': []}
-                        self._add_frame_output(output, prop, list_)
+            # Check if embedding is needed
+            embed = flags['embed']
+            if embed == '@never':
+                # Just add a reference
+                self._add_frame_output(parent, property, {'@id': id_})
+                continue
 
-                        # add list objects
-                        src = o['@list']
-                        for o in src:
-                            if _is_subject_reference(o):
-                                self._match_frame(
-                                    {**state, 'embedded': True},
-                                    [o['@id']],
-                                    subframe, list_, '@list')
-                            else:
-                                # include other values automatically
-                                self._add_frame_output(
-                                    list_, '@list', o)
-                        continue
+            # Check for existing embed (for @once)
+            if 'uniqueEmbeds' not in state:
+                state['uniqueEmbeds'] = {}
+            if state['graph'] not in state['uniqueEmbeds']:
+                state['uniqueEmbeds'][state['graph']] = {}
+        
+            # Check if already embedded
+            if embed == '@once' and id_ in state['uniqueEmbeds'][state['graph']]:
+                # Already embedded, just add reference
+                self._add_frame_output(parent, property, {'@id': id_})
+                continue
 
-                    if _is_subject_reference(o):
-                        # recurse into subject reference
-                        self._match_frame(
-                            {**state, 'embedded': True},
-                            [o['@id']], subframe, output, prop)
-                    elif self._value_match(subframe[0], o):
-                        # include other values automatically, if they match
-                        self._add_frame_output(output, prop, o)
+            # Check for circular reference
+            if self._creates_circular_reference(subject, state['graph'], state.get('subjectStack', [])):
+                self._add_frame_output(parent, property, {'@id': id_})
+                continue
 
-            # handle defaults in order
-            for prop in sorted(frame.keys()):
-                # skip keywords
-                if prop == '@type':
-                    if (not frame[prop] or
-                            not _is_object(frame[prop][0]) or
-                            '@default' not in frame[prop][0]):
-                        continue
-                elif _is_keyword(prop):
+            # Create the output object
+            output = {'@id': id_}
+
+            # Track the embed
+            if embed != '@always':
+                state['uniqueEmbeds'][state['graph']][id_] = {
+                    'parent': parent,
+                    'property': property
+                }
+
+            # Add to subject stack for circular reference detection
+            state.setdefault('subjectStack', [])
+            state['subjectStack'].append({
+                'graph': state['graph'],
+                'subject': subject
+            })
+
+            # Process each property in the frame
+            for prop, prop_frame in sorted(frame[0].items()):
+                if _is_keyword(prop) or prop == '@default':
                     continue
-                # if omit default is off, then include default values for
-                # properties that appear in the next frame but are not in
-                # the matching subject
-                next = frame[prop][0] if frame[prop] else {}
-                omit_default_on = self._get_frame_flag(
-                    next, options, 'omitDefault')
-                if not omit_default_on and prop not in output:
-                    preserve = '@null'
-                    if '@default' in next:
-                        preserve = next['@default']
-                    preserve = JsonLdProcessor.arrayify(preserve)
-                    output[prop] = [{'@preserve': preserve}]
 
-            # embed reverse values by finding nodes having this subject as a
-            # value of the associated property
-            if '@reverse' in frame:
-                for reverse_prop, subframe in sorted(frame['@reverse'].items()):
-                    for subject, subject_value in state['subjects'].items():
-                        node_values = JsonLdProcessor.get_values(subject_value, reverse_prop)
-                        if [v for v in node_values if v['@id'] == id_]:
-                            # node has property referencing this subject, recurse
-                            output['@reverse'] = output.get('@reverse', {})
-                            JsonLdProcessor.add_value(
-                                output['@reverse'], reverse_prop, [],
-                                {'propertyIsArray': True})
-                            self._match_frame(
-                                {**state, 'embeded': True},
-                                [subject], subframe, output['@reverse'][reverse_prop], property)
+                # Get the property values from the subject
+                subject_values = JsonLdProcessor.get_values(subject, prop)
 
-            # add output to parent
-            self._add_frame_output(parent, property, output)
+                # Handle explicit flag
+                if flags['explicit'] and not subject_values:
+                    continue
 
-            # pop matching subject from circular ref-checking stack
+                # Create implicit frame for recursion
+                if _is_array(prop_frame):
+                    if len(prop_frame) == 0:
+                        prop_frame = self._create_implicit_frame(flags)
+                    else:
+                        prop_frame = [prop_frame[0]]
+                else:
+                    prop_frame = [{}]
+
+                # Check for @list container
+                container = JsonLdProcessor.arrayify(
+                    JsonLdProcessor.get_context_value(
+                        state.get('activeCtx', {}), prop, '@container'))
+                is_list = '@list' in container
+
+                # Recurse
+                if subject_values:
+                    for sv in subject_values:
+                        self._match_frame(
+                            state, [sv['@id']], prop_frame, output, prop)
+
+                # Handle properties not in subject but in frame (for recursion)
+                if not subject_values:
+                    self._match_frame(
+                        state, [], prop_frame, output, prop)
+
+            # Remove from subject stack
             state['subjectStack'].pop()
+
+            # Add output to parent
+            self._add_frame_output(parent, property, output)
 
     def _create_implicit_frame(self, flags):
         """
