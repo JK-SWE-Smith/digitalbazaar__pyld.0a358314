@@ -106,17 +106,13 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
         ):
             search_offset = colon_position + 3
         else:
-            search_offset = colon_position + 1
+            pass
     else:
         search_offset = 2 if len(iri) > 1 and iri[0] == '/' and iri[1] == '/' else 0
-
-    # Find the start of the path
-    path_separator = iri.find('/', search_offset)
     if path_separator < 0:
         return iri
 
     base = iri[:path_separator]
-    path = iri[path_separator:]
 
     # Remove dot segments from the path
     return base + remove_dot_segments(path)

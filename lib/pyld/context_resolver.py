@@ -42,50 +42,18 @@ class ContextResolver:
         :param cycles: the maximum number of times to recusively fetch contexts.
           (default MAX_CONTEXT_URLS).
         """
-        if cycles is None:
-            cycles = set()
-
-        # process `@context`
-        if isinstance(context, (dict, frozendict)) and '@context' in context:
-            context = context['@context']
-
-        # context is one or more contexts
-        if not isinstance(context, list):
-            context = [context]
 
         # resolve each context in the array
         all_resolved = []
         for ctx in context:
             if isinstance(ctx, str):
                 resolved = self._get(ctx)
-                if not resolved:
-                    resolved = self._resolve_remote_context(
-                        active_ctx, ctx, base, cycles
-                    )
 
                 # add to output and continue
                 if isinstance(resolved, list):
                     all_resolved.extend(resolved)
                 else:
                     all_resolved.append(resolved)
-            elif ctx is None or ctx is False:
-                all_resolved.append(ResolvedContext(False))
-            elif not isinstance(ctx, dict) and not isinstance(ctx, frozendict):
-                raise jsonld.JsonLdError(
-                    'Invalid JSON-LD syntax; @context must be an object.',
-                    'jsonld.SyntaxError',
-                    {'context': ctx},
-                    code='invalid local context',
-                )
-            else:
-                # context is an object, get/create `ResolvedContext` for it
-                key = canonicalize(dict(ctx)).decode('UTF-8')
-                resolved = self._get(key)
-                if not resolved:
-                    # create a new static `ResolvedContext` and cache it
-                    resolved = ResolvedContext(ctx)
-                    self._cache_resolved_context(key, resolved, 'static')
-                all_resolved.append(resolved)
 
         return all_resolved
 
