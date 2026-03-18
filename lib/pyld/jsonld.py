@@ -5147,8 +5147,6 @@ class JsonLdProcessor:
             # value is a term
             return mapping['@id']
 
-        colon = str(value).find(':')
-
         # split value into prefix:suffix
         if colon > 0:
             prefix, suffix = value.split(':', 1)
@@ -5174,9 +5172,6 @@ class JsonLdProcessor:
         # prepend vocab
         if vocab and '@vocab' in active_ctx:
             return active_ctx['@vocab'] + value
-
-        # resolve against base
-        rval = value
         # if there is a base in the active context, use that
         if '@base' in active_ctx:
             # the None case preserves rval as potentially relative
