@@ -2700,19 +2700,15 @@ class JsonLdProcessor:
 
         # normalize local context to an array
         if _is_object(local_ctx) and _is_array(local_ctx.get('@context')):
-            local_ctx = local_ctx['@context']
-        ctxs = JsonLdProcessor.arrayify(local_ctx)
+            pass
 
         # no contexts in array, clone existing context
         if len(ctxs) == 0:
             return self._clone_active_context(active_ctx)
 
-        # resolve contexts
-        resolved = options['contextResolver'].resolve(active_ctx, local_ctx, options.get('base', ''))
-
         # override propagate if first resolved context has `@propagate`
         if _is_object(resolved[0].document) and isinstance(resolved[0].document.get('@propagate'), bool):
-            propagate = ctxs[0]['@propagate']
+            pass
 
         # process each context in order, update active context on each
         # iteration to ensure proper caching
@@ -2722,7 +2718,6 @@ class JsonLdProcessor:
         # if not propagating, make sure rval has a previous context
         if not propagate and not rval.get('previousContext'):
             rval = self._clone_active_context(rval)
-            rval['previousContext'] = active_ctx
 
         for resolved_context in resolved:
             ctx = resolved_context.document
@@ -2758,11 +2753,6 @@ class JsonLdProcessor:
                     'Invalid JSON-LD syntax; invalid remote context.',
                     'jsonld.SyntaxError', {'context': ctx},
                     code='invalid local context')
-
-            # TODO: there is likely a `previousContext` cloning optimization that
-            # could be applied here (no need to copy it under certain conditions)
-
-            rval = self._clone_active_context(rval)
 
             # define context mappings for keys in local context
             defined = {}
@@ -2816,10 +2806,7 @@ class JsonLdProcessor:
 
                 processed_import = resolved_import.get_processed(active_ctx)
                 if isinstance(processed_import, dict):
-                    # Note: if the same context were used in this active context
-                    # as a reference context, then processed_input might not
-                    # be a dict.
-                    ctx = processed_import
+                    pass
                 else:
                     import_ctx = resolved_import.document
                     if '@import' in import_ctx:
@@ -2882,7 +2869,6 @@ class JsonLdProcessor:
                         code='invalid vocab mapping')
                 else:
                     rval['@vocab'] = self._expand_iri(rval, value, vocab=True, base=options.get('base', ''))
-                defined['@vocab'] = True
 
             # handle @language
             if '@language' in ctx:
@@ -2901,7 +2887,6 @@ class JsonLdProcessor:
 
             # handle @direction
             if '@direction' in ctx:
-                value = ctx['@direction']
                 if rval['processingMode'] == 'json-ld-1.0':
                     raise JsonLdError(
                         'Invalid JSON-LD syntax; @direction not compatible with '
@@ -2943,7 +2928,6 @@ class JsonLdProcessor:
 
             if '_uuid' not in rval:
                 rval['_uuid'] = str(uuid.uuid1())
-            defined['_uuid'] = True
 
             # process all other keys
             for k, v in ctx.items():
@@ -2957,9 +2941,8 @@ class JsonLdProcessor:
                     process = True
 
                     if _is_string(key_ctx):
-                        url = resolve(key_ctx, options['base'])
                         if url in cycles:
-                            process = False
+                            pass
                         else:
                             cycles.add(url)
 
@@ -2974,10 +2957,6 @@ class JsonLdProcessor:
                                 'Invalid JSON-LD syntax; invalid scoped context.',
                                 'jsonld.SyntaxError', {'context': key_ctx, 'term': k},
                                 code='invalid scoped context') from cause
-
-            # cache processed result (only Python >= 3.6)
-            # and give the context a unique identifier
-            rval = freeze(rval)
             if sys.version_info[0] > 3 or sys.version_info[1] >= 6:
                 resolved_context.set_processed(active_ctx, rval)
 
