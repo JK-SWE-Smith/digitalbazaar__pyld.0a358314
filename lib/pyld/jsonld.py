@@ -4333,11 +4333,6 @@ class JsonLdProcessor:
                 continue
             type_or_language_value_map = (
                 container_map[container][type_or_language])
-            for pref in prefs:
-                # skip type/language preference if not in map
-                if pref not in type_or_language_value_map:
-                    continue
-                return type_or_language_value_map[pref]
         return None
 
     def _compact_iri(
