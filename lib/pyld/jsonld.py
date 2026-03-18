@@ -5106,9 +5106,7 @@ class JsonLdProcessor:
         defined[term] = True
 
 
-    def _expand_iri(
-            self, active_ctx, value, base=None, vocab=False,
-            local_ctx=None, defined=None):
+    def _expand_iri(self, active_ctx, value, base=None, vocab=False, local_ctx=None, defined=None):
         """
         Expands a string value to a full IRI. The string may be a term, a
         prefix, a relative IRI, or an absolute IRI. The associated absolute
@@ -5126,72 +5124,71 @@ class JsonLdProcessor:
 
         :return: the expanded value.
         """
-        # already expanded
-        if value is None or _is_keyword(value) or not _is_string(value):
-            return value
-
-        # ignore non-keyword things that look like a keyword
-        if re.match(KEYWORD_PATTERN, value):
+        # return None for None
+        if value is None:
             return None
 
-        # define dependency not if defined
-        if (local_ctx and value in local_ctx and
-                defined.get(value) is not True):
-            self._create_term_definition(active_ctx, local_ctx, value, defined, {})
+        # 1. If value is a keyword, return it as is
+        if _is_keyword(value):
+            return value
 
-        if vocab and value in active_ctx['mappings']:
-            mapping = active_ctx['mappings'].get(value)
-            # value is explicitly ignored with None mapping
-            if mapping is None:
-                return None
-            # value is a term
-            return mapping['@id']
+        # 2. If local_ctx and defined are provided, check for cycles
+        if local_ctx is not None and defined is not None:
+            if value in defined:
+                if defined[value]:
+                    return value
+                # cycle detected
+                raise JsonLdError(
+                    'Cyclical IRI mapping detected.',
+                    'jsonld.CyclicalContext',
+                    {'context': local_ctx, 'value': value},
+                    code='cyclic IRI mapping')
 
-        colon = str(value).find(':')
+        # 3. Check if value is a term in the active context
+        if value in active_ctx['mappings']:
+            mapping = active_ctx['mappings'][value]
+            if mapping is not None and '@id' in mapping:
+                return mapping['@id']
 
-        # split value into prefix:suffix
+        # 4. Check for prefix:suffix (compact IRI)
+        colon = value.find(':')
         if colon > 0:
-            prefix, suffix = value.split(':', 1)
+            prefix = value[:colon]
+            suffix = value[colon + 1:]
 
-            # do not expand blank nodes (prefix of '_') or already-absolute
-            # IRIs (suffix of '//')
-            if prefix == '_' or suffix.startswith('//'):
-                return value
+            # Check if prefix is defined in local context
+            if local_ctx is not None and defined is not None:
+                if prefix in local_ctx:
+                    if prefix not in defined:
+                        # Define the prefix first
+                        self._create_term_definition(
+                            active_ctx, local_ctx, prefix, defined, {})
 
-            # prefix dependency not defined, define it
-            if local_ctx and prefix in local_ctx and not defined.get(prefix):
-                self._create_term_definition(
-                    active_ctx, local_ctx, prefix, defined, {})
+            # Check if prefix is in active context mappings
+            if prefix in active_ctx['mappings']:
+                mapping = active_ctx['mappings'][prefix]
+                if mapping is not None and mapping.get('@id'):
+                    return mapping['@id'] + suffix
 
-            # use mapping if prefix is defined
-            mapping = active_ctx['mappings'].get(prefix)
-            if mapping and mapping['_prefix']:
-                return mapping['@id'] + suffix
+            # Not a prefix, value is an absolute IRI
+            return value
 
-            if _is_absolute_iri(value):
-                return value
-
-        # prepend vocab
+        # 5. If vocab is True and @vocab is in active context, prepend it
         if vocab and '@vocab' in active_ctx:
-            return active_ctx['@vocab'] + value
+            vocab_ = active_ctx['@vocab']
+            if vocab_:
+                return vocab_ + value
 
-        # resolve against base
-        rval = value
-        # if there is a base in the active context, use that
-        if '@base' in active_ctx:
-            # the None case preserves rval as potentially relative
-            if active_ctx['@base'] is not None:
-                resolved_base = active_ctx['@base'] if _is_absolute_iri(active_ctx['@base']) else resolve(active_ctx['@base'], base)
-                rval = resolve(rval, resolved_base)
-        # if `base` is an empty string, the base is absent or set to null and
-        # we should fallback to document base
-        elif base == '':
-            rval = resolve(rval, DEFAULT_BASE_IRI)
-        # in other cases, use the base that was passed to this function
-        elif base:
-            rval = resolve(rval, base)
+        # 6. Resolve relative IRI against base
+        if base is not None:
+            # Use provided base
+            return resolve(value, base)
+        elif '@base' in active_ctx and active_ctx['@base'] is not None:
+            # Use context base
+            return resolve(value, active_ctx['@base'])
 
-        return rval
+        # Return value as is (could be relative IRI)
+        return value
 
     def _get_initial_context(self, options):
         """
