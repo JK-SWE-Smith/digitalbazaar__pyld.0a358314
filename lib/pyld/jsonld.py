@@ -795,13 +795,13 @@ class JsonLdProcessor:
 
         # if frame is a string, attempt to dereference remote document
         if _is_string(frame):
-            remote_frame = load_document(frame, options)
-        else:
             remote_frame = {
                 'contextUrl': None,
                 'documentUrl': None,
                 'document': frame
             }
+        else:
+            remote_frame = load_document(frame, options)
 
         try:
             if remote_frame['document'] is None:
