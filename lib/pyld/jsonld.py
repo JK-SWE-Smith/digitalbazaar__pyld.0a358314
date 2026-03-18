@@ -4698,9 +4698,6 @@ class JsonLdProcessor:
         # now defining term
         defined[term] = False
 
-        # get context term value
-        value = local_ctx.get(term, None)
-
         if (term == '@type' and
             _is_object(value) and
             value.get('@container', '@set') == '@set' and
@@ -4730,10 +4727,9 @@ class JsonLdProcessor:
 
         # remove old mapping
         if term in active_ctx['mappings']:
-            previous_mapping = active_ctx['mappings'][term]
             del active_ctx['mappings'][term]
         else:
-            previous_mapping = None
+            pass
 
         # get context term value
         value = local_ctx[term]
@@ -4742,16 +4738,12 @@ class JsonLdProcessor:
         _simple_term = False
         if _is_string(value) or value is None:
             _simple_term = True
-            value = {'@id': value}
 
         if not _is_object(value):
             raise JsonLdError(
                 'Invalid JSON-LD syntax; @context property values must be '
                 'strings or objects.', 'jsonld.SyntaxError',
                 {'context': local_ctx}, code='invalid term definition')
-
-        # create new mapping
-        mapping = {'reverse': False, 'protected': False, '_prefix': False}
 
         # make sure term definition only has expected keywords
         valid_keys = ['@container', '@id', '@language', '@reverse', '@type']
@@ -4763,10 +4755,6 @@ class JsonLdProcessor:
                     'Invalid JSON-LD syntax; a term definition must not contain ' + kw,
                     'jsonld.SyntaxError',
                     {'context': local_ctx}, code='invalid term definition')
-
-        # always compute whether term has a colon as an optimization for _compact_iri
-        colon = term.find(':')
-        mapping['_term_has_colon'] = colon > 0
 
         if '@reverse' in value:
             if '@id' in value:
@@ -4812,7 +4800,6 @@ class JsonLdProcessor:
                     code='invalid IRI mapping')
 
             mapping['@id'] = id_
-            mapping['reverse'] = True
         elif '@id' in value:
             id_ = value['@id']
             if id_ and not _is_string(id_):
@@ -4836,10 +4823,6 @@ class JsonLdProcessor:
 
                 return
             elif id_ != term:
-                # add @id to mapping
-                id_ = self._expand_iri(
-                    active_ctx, id_, vocab=True,
-                    local_ctx=local_ctx, defined=defined)
                 if not _is_absolute_iri(id_) and not _is_keyword(id_):
                     raise JsonLdError(
                         'Invalid JSON-LD syntax; @context @id value must be '
@@ -4850,11 +4833,7 @@ class JsonLdProcessor:
 
                 # if term has the form of an IRI it must map the same
                 if re.match(r'.*((:[^:])|/)', term):
-                    updated_defined = defined.copy()
                     updated_defined.update({term: True})
-                    term_iri = self._expand_iri(
-                        active_ctx, term, vocab=True,
-                        local_ctx=local_ctx, defined=updated_defined)
                     if term_iri != id_:
                         raise JsonLdError(
                             'Invalid JSON-LD syntax; term in form of IRI must '
@@ -4862,8 +4841,6 @@ class JsonLdProcessor:
                             'jsonld.SyntaxError',
                             {'context': local_ctx, 'iri': id_},
                             code='invalid IRI mapping')
-
-                mapping['@id'] = id_
                 mapping['_prefix'] = (
                     _simple_term and
                     not mapping['_term_has_colon'] and
@@ -4879,7 +4856,6 @@ class JsonLdProcessor:
 
                 # set @id based on prefix parent
                 if active_ctx['mappings'].get(prefix) is not None:
-                    suffix = term[colon + 1:]
                     mapping['@id'] = (
                             active_ctx['mappings'][prefix]['@id'] + suffix)
                 # term is an absolute IRI
@@ -4966,7 +4942,7 @@ class JsonLdProcessor:
                 if '@type' in container:
                     # if mapping does not have an @type, set it to @id
                     if not mapping.get('@type'):
-                        mapping['@type'] = '@id'
+                        pass
 
                     if mapping['@type'] != '@id' and mapping['@type'] != '@vocab':
                         raise JsonLdError(
@@ -5022,7 +4998,6 @@ class JsonLdProcessor:
                         'index': value['@index']
                     },
                     code='invalid term definition')
-            mapping['@index'] = value['@index']
 
         # scoped contexts
         if '@context' in value:
@@ -5030,7 +5005,6 @@ class JsonLdProcessor:
             mapping['@context'] = value['@context'] if value['@context'] else False
 
         if '@language' in value and '@type' not in value:
-            language = value['@language']
             if not (language is None or _is_string(language)):
                 raise JsonLdError(
                     'Invalid JSON-LD syntax; @context @language value must be '
