@@ -137,6 +137,9 @@ class ContextResolver:
                 ),
             )
 
+        # track cycles
+        cycles.add(url)
+
         # check for context URL cycle
         # shortcut to avoid extra work that would eventually hit the max above
         if url in cycles:
@@ -150,9 +153,6 @@ class ContextResolver:
                     else 'context overflow'
                 ),
             )
-
-        # track cycles
-        cycles.add(url)
 
         try:
             remote_doc = jsonld.load_document(
