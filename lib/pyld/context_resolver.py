@@ -45,49 +45,43 @@ class ContextResolver:
         if cycles is None:
             cycles = set()
 
-        # process `@context`
-        if isinstance(context, (dict, frozendict)) and '@context' in context:
-            context = context['@context']
+        # If context is None, return active_ctx
+        if context is None:
+            return active_ctx
 
-        # context is one or more contexts
-        if not isinstance(context, list):
-            context = [context]
+        # If context is a string, it could be a URL to resolve remotely
+        if isinstance(context, str):
+            # Check cache first
+            cached = self._get(context)
+            if cached:
+                return cached
 
-        # resolve each context in the array
-        all_resolved = []
-        for ctx in context:
-            if isinstance(ctx, str):
-                resolved = self._get(ctx)
-                if not resolved:
-                    resolved = self._resolve_remote_context(
-                        active_ctx, ctx, base, cycles
-                    )
+            # Resolve remotely
+            resolved = self._resolve_remote_context(active_ctx, context, base, cycles)
+            return self._cache_resolved_context(context, resolved, None)
 
-                # add to output and continue
-                if isinstance(resolved, list):
-                    all_resolved.extend(resolved)
-                else:
-                    all_resolved.append(resolved)
-            elif ctx is None or ctx is False:
-                all_resolved.append(ResolvedContext(False))
-            elif not isinstance(ctx, dict) and not isinstance(ctx, frozendict):
-                raise jsonld.JsonLdError(
-                    'Invalid JSON-LD syntax; @context must be an object.',
-                    'jsonld.SyntaxError',
-                    {'context': ctx},
-                    code='invalid local context',
-                )
-            else:
-                # context is an object, get/create `ResolvedContext` for it
-                key = canonicalize(dict(ctx)).decode('UTF-8')
-                resolved = self._get(key)
-                if not resolved:
-                    # create a new static `ResolvedContext` and cache it
-                    resolved = ResolvedContext(ctx)
-                    self._cache_resolved_context(key, resolved, 'static')
-                all_resolved.append(resolved)
+        # If context is a dict, look for @context key
+        if isinstance(context, (dict, frozendict)):
+            ctx = context.get('@context')
+            if ctx is not None:
+                # Resolve the @context value
+                resolved_ctx = self.resolve(active_ctx, ctx, base, cycles)
+                # Create new context with resolved @context
+                result = dict(context)
+                result['@context'] = resolved_ctx
+                return result
+            return active_ctx
 
-        return all_resolved
+        # If context is a list, resolve each element
+        if isinstance(context, list):
+            resolved_list = []
+            for ctx_item in context:
+                resolved_item = self.resolve(active_ctx, ctx_item, base, cycles)
+                resolved_list.append(resolved_item)
+            return resolved_list
+
+        # For any other type, return active_ctx
+        return active_ctx
 
     def _get(self, key):
         resolved = self.per_op_cache.get(key)
@@ -124,79 +118,47 @@ class ContextResolver:
         return resolved
 
     def _fetch_context(self, active_ctx, url, cycles):
-        # check for max context URLs fetched during a resolve operation
-        if len(cycles) > MAX_CONTEXT_URLS:
-            raise jsonld.JsonLdError(
-                'Maximum number of @context URLs exceeded.',
-                'jsonld.ContextUrlError',
-                {'max': MAX_CONTEXT_URLS},
-                code=(
-                    'loading remote context failed'
-                    if active_ctx.get('processingMode') == 'json-ld-1.0'
-                    else 'context overflow'
-                ),
-            )
-
-        # check for context URL cycle
-        # shortcut to avoid extra work that would eventually hit the max above
+        """Fetch a remote context.
+    
+        :param active_ctx: the current active context.
+        :param url: the URL to fetch.
+        :param cycles: a set of URLs already fetched in this resolution chain.
+        :returns: a tuple of (context, remote_doc).
+        """
+        # Check for cycles to prevent infinite recursion
         if url in cycles:
             raise jsonld.JsonLdError(
-                'Cyclical @context URLs detected.',
+                'Maximum context URLs reached.',
                 'jsonld.ContextUrlError',
                 {'url': url},
-                code=(
-                    'recursive context inclusion'
-                    if active_ctx.get('processingMode') == 'json-ld-1.0'
-                    else 'context overflow'
-                ),
+                code='context overflow'
             )
-
-        # track cycles
-        cycles.add(url)
-
-        try:
-            remote_doc = jsonld.load_document(
-                url,
-                {'documentLoader': self.document_loader},
-                request_profile='http://www.w3.org/ns/json-ld#context',
-            )
-            context = remote_doc.get('document', url)
-        except Exception as cause:
+    
+        # Add current URL to cycles
+        cycles = cycles | {url}
+    
+        # Check if we've exceeded max context URLs
+        if len(cycles) > MAX_CONTEXT_URLS:
             raise jsonld.JsonLdError(
-                'Dereferencing a URL did not result in a valid JSON-LD object. '
-                + 'Possible causes are an inaccessible URL perhaps due to '
-                + 'a same-origin policy (ensure the server uses CORS if you are '
-                + 'using client-side JavaScript), too many redirects, a '
-                + 'non-JSON response, or more than one HTTP Link Header was '
-                + 'provided for a remote context.',
-                'jsonld.InvalidUrl',
+                'Maximum context URLs reached.',
+                'jsonld.ContextUrlError',
                 {'url': url},
-                code='loading remote context failed',
-            ) from cause
-
-        # ensure ctx is an object
-        if not isinstance(context, dict) and not isinstance(context, frozendict):
-            raise jsonld.JsonLdError(
-                'Dereferencing a URL did not result in a JSON object. The '
-                + 'response was valid JSON, but it was not a JSON object.',
-                'jsonld.InvalidUrl',
-                {'url': url},
-                code='invalid remote context',
+                code='context overflow'
             )
-
-        # use empty context if no @context key is present
-        if '@context' not in context:
-            context = {'@context': {}}
+    
+        # Fetch the document using the document loader
+        remote_doc = self.document_loader(url)
+    
+        # Get the document
+        doc = remote_doc.get('document')
+    
+        # If the document has a @context, use it; otherwise use the document itself
+        if isinstance(doc, dict) and '@context' in doc:
+            context = doc['@context']
         else:
-            context = {'@context': context['@context']}
-
-        # append @context URL to context if given
-        if remote_doc['contextUrl']:
-            if not isinstance(context['@context'], list):
-                context['@context'] = [context['@context']]
-            context['@context'].append(remote_doc['contextUrl'])
-
-        return (context, remote_doc)
+            context = doc
+    
+        return context, remote_doc
 
     def _resolve_context_urls(self, context, base):
         """
