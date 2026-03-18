@@ -4572,99 +4572,77 @@ class JsonLdProcessor:
         :param active_ctx: the active context.
         :param active_property: the active property that points to the value.
         :param value: the value to compact.
+        :param options: the compaction options.
         """
+        # get type mapping for active property
+        type_mapping = JsonLdProcessor.get_context_value(
+            active_ctx, active_property, '@type')
+
+        # handle subject reference
+        if _is_subject_reference(value):
+            # compact @id to a term/CURIE
+            compacted_id = self._compact_iri(
+                active_ctx, value['@id'], None, vocab=True)
+            return compacted_id
+
+        # handle value object
         if _is_value(value):
-            # get context rules
-            type_ = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@type')
-            language = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@language')
-            direction = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@direction')
+            rval = value.get('@value')
+        
+            # get container for active property
             container = JsonLdProcessor.arrayify(
                 JsonLdProcessor.get_context_value(
                     active_ctx, active_property, '@container'))
-
-            # whether or not the value has an @index that must be preserved
-            preserve_index = '@index' in value and '@index' not in container
-
-            # if there's no @index to preserve
-            if not preserve_index and type_ != '@none':
-                # matching @type or @language specified in context, compact
-                if '@type' in value and value['@type'] == type_:
-                    return value['@value']
-                if ('@language' in value and
-                        value['@language'] == language and
-                        '@direction' in value and
-                        value['@direction'] == direction):
-                    return value['@value']
-                if '@language' in value and value['@language'] == language:
-                    return value['@value']
-                if '@direction' in value and value['@direction'] == direction:
-                    return value['@value']
-
-            # return just the value of @value if all are true:
-            # 1. @value is the only key or @index isn't being preserved
-            # 2. there is no default language or @value is not a string or
-            #  the key has a mapping with a null @language
-            key_count = len(value)
-            is_value_only_key = (
-                key_count == 1 or (
-                    key_count == 2 and '@index' in value and
-                    not preserve_index))
-            has_default_language = '@language' in active_ctx
-            is_value_string = _is_string(value['@value'])
-            has_null_mapping = (
-                active_ctx['mappings'].get(active_property) is not None and
-                '@language' in active_ctx['mappings'][active_property] and
-                active_ctx['mappings'][active_property]['@language'] is None)
-            if (is_value_only_key and
-                    type_ != '@none' and (
-                    not has_default_language or not is_value_string or
-                    has_null_mapping)):
-                return value['@value']
-
-            rval = {}
-
-            # preserve @index
-            if preserve_index:
-                rval[self._compact_iri(active_ctx, '@index')] = value['@index']
-
-            # compact @type IRI
-            if '@type' in value:
-                rval[self._compact_iri(active_ctx, '@type')] = (
-                    self._compact_iri(active_ctx, value['@type'], vocab=True))
-            # alias @language
-            elif '@language' in value:
-                rval[self._compact_iri(active_ctx, '@language')] = (
-                    value['@language'])
-
-            # alias @direction
+        
+            # if container is @set, always use an array
+            use_array = '@set' in container
+        
+            # handle type coercion
+            if type_mapping == '@id':
+                # value must be an IRI
+                rval = self._compact_iri(active_ctx, rval, None, vocab=True)
+            elif type_mapping == '@vocab':
+                # value must be a vocab IRI
+                rval = self._compact_iri(active_ctx, rval, None, vocab=True)
+            elif type_mapping is not None:
+                # add the type
+                rval = {'@value': rval, '@type': type_mapping}
+        
+            # handle language
+            if '@language' in value:
+                language = value['@language']
+                default_language = active_ctx.get('@language')
+                # only add language if it's different from the default
+                if language != default_language:
+                    if _is_object(rval):
+                        rval['@language'] = language
+                    else:
+                        rval = {'@value': rval, '@language': language}
+        
+            # handle direction
             if '@direction' in value:
-                rval[self._compact_iri(active_ctx, '@direction')] = (
-                    value['@direction'])
-
-            # alias @value
-            rval[self._compact_iri(active_ctx, '@value')] = value['@value']
-
+                direction = value['@direction']
+                if direction:
+                    if _is_object(rval):
+                        rval['@direction'] = direction
+                    else:
+                        rval = {'@value': rval, '@direction': direction}
+        
+            # handle index
+            if '@index' in value and '@index' not in container:
+                if _is_object(rval):
+                    rval['@index'] = value['@index']
+                else:
+                    rval = {'@value': rval, '@index': value['@index']}
+        
+            # return as array if @set container
+            if use_array and not _is_array(rval):
+                rval = [rval]
+        
             return rval
-
-        # value is a subject reference
-        expanded_property = self._expand_iri(
-            active_ctx, active_property, vocab=True)
-        type_ = JsonLdProcessor.get_context_value(
-            active_ctx, active_property, '@type')
-        compacted = self._compact_iri(
-            active_ctx, value['@id'], vocab=(type_ == '@vocab'),
-            base=options.get('base', ''))
-
-        # compact to scalar
-        if type_ in ['@id', '@vocab'] or expanded_property == '@graph':
-            return compacted
-
-        rval = {}
-        rval[self._compact_iri(active_ctx, '@id')] = compacted
-        return rval
+    
+        # return value as is if neither subject reference nor value
+        return value
 
     def _create_term_definition(self, active_ctx, local_ctx, term, defined, options,
             override_protected=False,
