@@ -65,9 +65,9 @@ class ContextResolver:
 
                 # add to output and continue
                 if isinstance(resolved, list):
-                    all_resolved.extend(resolved)
-                else:
                     all_resolved.append(resolved)
+                else:
+                    all_resolved.extend(resolved)
             elif ctx is None or ctx is False:
                 all_resolved.append(ResolvedContext(False))
             elif not isinstance(ctx, dict) and not isinstance(ctx, frozendict):
