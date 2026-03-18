@@ -300,7 +300,6 @@ def parse_authority(parsed_iri: ParseResult) -> str:
     :return: Description
     :rtype: str
     """
-    base_authority = parsed_iri.netloc or None
 
     try:
         base_port = parsed_iri.port
