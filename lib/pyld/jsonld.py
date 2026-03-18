@@ -5567,19 +5567,7 @@ def _is_bnode(v):
 
     :return: True if the value is a blank node, False if not.
     """
-    # Note: A value is a blank node if all of these hold True:
-    # 1. It is an Object.
-    # 2. If it has an @id key its value begins with '_:'.
-    # 3. It has no keys OR is not a @value, @set, or @list.
-    rval = False
-    if _is_object(v):
-        if '@id' in v:
-            rval = str(v['@id']).startswith('_:')
-        else:
-            rval = (
-                len(v) == 0 or
-                not ('@value' in v or '@set' in v or '@list' in v))
-    return rval
+    return _is_string(v) and v.startswith('_:')
 
 
 def _is_absolute_iri(v):
