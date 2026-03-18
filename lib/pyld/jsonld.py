@@ -4461,6 +4461,9 @@ class JsonLdProcessor:
             # non-@list
             else:
                 if _is_value(value):
+                    type_or_language = '@type'
+                    type_or_language_value = '@id'
+                else:
                     if '@language' in value and '@index' not in value:
                         containers.extend(['@language', '@language@set'])
                         if value.get('@direction'):
@@ -4472,9 +4475,6 @@ class JsonLdProcessor:
                     elif '@type' in value:
                         type_or_language = '@type'
                         type_or_language_value = value['@type']
-                else:
-                    type_or_language = '@type'
-                    type_or_language_value = '@id'
                 containers.append('@set')
 
             # do term selection
