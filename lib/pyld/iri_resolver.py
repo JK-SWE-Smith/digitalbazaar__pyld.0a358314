@@ -218,7 +218,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
         if (
             relative_iri.startswith(".")
             and not relative_iri.startswith("..")
-            and not relative_iri.startswith("./")
             and len(relative_iri) > 2
         ):
             relative_iri = relative_iri[1:]
@@ -253,8 +252,6 @@ def unresolve(absolute_iri: str, base_iri: str = ""):
     base_authority = parse_authority(base)
 
     rel = urlparse(absolute_iri)
-    # compute authority (netloc) and strip default ports
-    rel_authority = parse_authority(rel)
 
     # schemes and network locations (authorities) don't match, don't alter IRI
     if not (base.scheme == rel.scheme and base_authority == rel_authority):
