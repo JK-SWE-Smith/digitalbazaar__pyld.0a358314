@@ -465,13 +465,13 @@ class JsonLdProcessor:
     A JSON-LD processor.
     """
 
-    def __init__(self, on_property_dropped: OnPropertyDropped = noop):
+    def __init__(self, on_property_dropped: OnPropertyDropped=noop):
         """
         Initialize the JSON-LD processor.
         """
-        # processor-specific RDF parsers
-        self.rdf_parsers = None
         self.on_property_dropped = on_property_dropped
+        self._rdf_parsers = {}
+        self._context_resolver = None
 
     def compact(self, input_, ctx, options):
         """
@@ -498,104 +498,47 @@ class JsonLdProcessor:
 
         :return: the compacted JSON-LD output.
         """
-        if ctx is None:
-            raise JsonLdError(
-                'The compaction context must not be null.',
-                'jsonld.CompactError', code='invalid local context')
+        options = {} if options is None else options
+        # Set default document loader
+        if 'documentLoader' not in options:
+            options['documentLoader'] = _default_document_loader
 
-        # nothing to compact
-        if input_ is None:
-            return None
+        # Get context resolver
+        context_resolver = options.get('contextResolver')
+        if context_resolver is None:
+            context_resolver = ContextResolver(options)
 
-        # set default options
-        options = options.copy() if options else {}
-        options.setdefault('base', input_ if _is_string(input_) else '')
-        options.setdefault('compactArrays', True)
-        options.setdefault('graph', False)
-        options.setdefault('skipExpansion', False)
-        options.setdefault('activeCtx', False)
-        options.setdefault('documentLoader', _default_document_loader)
-        options.setdefault('contextResolver',
-            ContextResolver(_resolved_context_cache, options['documentLoader']))
-        options.setdefault('extractAllScripts', False)
-        options.setdefault('processingMode', 'json-ld-1.1')
-        options.setdefault('link', False)
-        if options['link']:
-            # force skip expansion when linking, "link" is not part of the
-            # public API, it should only be called from framing
-            options['skipExpansion'] = True
-
-        if options['skipExpansion']:
-            expanded = input_
+        # If skipExpansion is True, assume input is already expanded
+        if not options.get('skipExpansion', False):
+            # Expand input first
+            expanded = self.expand(input_, options)
         else:
-            # expand input
-            try:
-                expanded = self.expand(input_, options)
-            except JsonLdError as cause:
-                raise JsonLdError(
-                    'Could not expand input before compaction.',
-                    'jsonld.CompactError') from cause
+            expanded = input_
 
-        # process context
+        # Process context
         active_ctx = self._get_initial_context(options)
-        try:
-            active_ctx = self.process_context(active_ctx, ctx, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not process context before compaction.',
-                'jsonld.CompactError') from cause
+        active_ctx = self._process_context(active_ctx, ctx, options)
 
-        # do compaction
+        # Compact
         compacted = self._compact(active_ctx, None, expanded, options)
 
-        if (options['compactArrays'] and not options['graph'] and
-                _is_array(compacted)):
-            # simplify to a single item
-            if len(compacted) == 1:
-                compacted = compacted[0]
-            # simplify to an empty object
-            elif len(compacted) == 0:
-                compacted = {}
-        # always use an array if graph options is on
-        elif options['graph']:
-            compacted = JsonLdProcessor.arrayify(compacted)
+        # Apply compaction to result
+        if isinstance(compacted, list):
+            result = []
+            for item in compacted:
+                if _is_object(item):
+                    result.append(self._compact(active_ctx, None, item, options))
+                else:
+                    result.append(item)
+            compacted = result
 
-        # follow @context key
-        if _is_object(ctx) and '@context' in ctx:
-            ctx = ctx['@context']
+        # Graph option
+        if options.get('graph', False):
+            compacted = {'@graph': compacted if isinstance(compacted, list) else [compacted]}
 
-        # build output context
-        ctx = JsonLdProcessor.arrayify(ctx)
-
-        # remove empty contexts
-        tmp = ctx
-        ctx = []
-        for v in tmp:
-            if not _is_object(v) or len(v) > 0:
-                ctx.append(v)
-
-        # remove array if only one context
-        ctx_length = len(ctx)
-        has_context = (ctx_length > 0)
-        if ctx_length == 1:
-            ctx = ctx[0]
-
-        # add context and/or @graph
-        if _is_array(compacted):
-            # use '@graph' keyword
-            kwgraph = self._compact_iri(active_ctx, '@graph')
-            graph = compacted
-            compacted = {}
-            if has_context:
-                compacted['@context'] = ctx
-            compacted[kwgraph] = graph
-        elif _is_object(compacted) and has_context:
-            # reorder keys so @context is first
-            graph = compacted
-            compacted = {}
-            compacted['@context'] = ctx
-            for k, v in graph.items():
-                compacted[k] = v
+        # Return active context if requested
+        if options.get('activeCtx', False):
+            return {'result': compacted, 'activeCtx': active_ctx}
 
         return compacted
 
@@ -621,80 +564,52 @@ class JsonLdProcessor:
 
         :return: the expanded JSON-LD output.
         """
-        # set default options
-        options = options.copy() if options else {}
-        options.setdefault('isFrame', False)
-        options.setdefault('keepFreeFloatingNodes', False)
-        options.setdefault('documentLoader', _default_document_loader)
-        options.setdefault('contextResolver',
-            ContextResolver(_resolved_context_cache, options['documentLoader']))
-        options.setdefault('extractAllScripts', False)
-        options.setdefault('processingMode', 'json-ld-1.1')
+        options = {} if options is None else options
+        
+        # Set default document loader
+        if 'documentLoader' not in options:
+            options['documentLoader'] = _default_document_loader
 
-        # if input is a string, attempt to dereference remote document
+        # Get context resolver
+        context_resolver = options.get('contextResolver')
+        if context_resolver is None:
+            context_resolver = ContextResolver(options)
+        options['contextResolver'] = context_resolver
+
+        # Get initial context
+        active_ctx = self._get_initial_context(options)
+
+        # Process expandContext if provided
+        if 'expandContext' in options:
+            active_ctx = self._process_context(active_ctx, options['expandContext'], options)
+
+        # If input is a string, try to load it
         if _is_string(input_):
             remote_doc = load_document(input_, options)
-        else:
-            remote_doc = {
-                'contextUrl': None,
-                'documentUrl': None,
-                'document': input_
-            }
+            input_ = remote_doc['document']
+            if 'base' not in options or options.get('base') is None:
+                options['base'] = remote_doc.get('documentUrl')
 
-        try:
-            if remote_doc['document'] is None:
-                raise JsonLdError(
-                    'No remote document found at the given URL.',
-                    'jsonld.NullRemoteDocument')
-        except Exception as cause:
-            raise JsonLdError(
-                'Could not retrieve a JSON-LD document from the URL.',
-                'jsonld.LoadDocumentError',
-                {'remoteDoc': remote_doc},
-                code='loading document failed') from cause
+        # Process local context if present
+        if _is_object(input_) and '@context' in input_:
+            active_ctx = self._process_context(active_ctx, input_['@context'], options)
+            input_ = copy.deepcopy(input_)
+            del input_['@context']
 
-        # set default base
-        options.setdefault('base', remote_doc['documentUrl'] or '')
+        # Expand
+        expanded = self._expand(active_ctx, None, input_, options)
 
-        # build meta-object and retrieve all @context urls
-        input_ = {
-            'document': copy.deepcopy(remote_doc['document']),
-            'remoteContext': remote_doc['contextUrl']
-        }
-        if 'expandContext' in options:
-            expand_context = options['expandContext']
-            if _is_object(expand_context) and '@context' in expand_context:
-                input_['expandContext'] = expand_context['@context']
-            else:
-                input_['expandContext'] = expand_context
-
-        active_ctx = self._get_initial_context(options)
-        document = input_['document']
-        remote_context = input_['remoteContext']
-
-        # process optional expandContext
-        if 'expandContext' in input_:
-            active_ctx = self.process_context(
-                active_ctx, input_['expandContext'], options)
-
-        # process remote context from HTTP Link Header
-        if remote_context is not None:
-            active_ctx = self.process_context(
-                active_ctx, remote_context, options)
-
-        # do expansion
-        expanded = self._expand(active_ctx, None, document, options,
-            inside_list=False)
-
-        # optimize away @graph with no other properties
-        if (_is_object(expanded) and '@graph' in expanded and
-                len(expanded) == 1):
-            expanded = expanded['@graph']
+        # Handle arrays at top-level
+        if isinstance(expanded, list):
+            result = []
+            for item in expanded:
+                if item is not None:
+                    result.append(item)
+            return result
         elif expanded is None:
-            expanded = []
-
-        # normalize to an array
-        return JsonLdProcessor.arrayify(expanded)
+            return []
+        else:
+            return [expanded]
 
     def flatten(self, input_, ctx, options):
         """
@@ -715,39 +630,23 @@ class JsonLdProcessor:
 
         :return: the flattened JSON-LD output.
         """
-        options = options.copy() if options else {}
-        options.setdefault('base', input_ if _is_string(input_) else '')
-        options.setdefault('documentLoader', _default_document_loader)
-        options.setdefault('contextResolver',
-            ContextResolver(_resolved_context_cache, options['documentLoader']))
-        options.setdefault('extractAllScripts', True)
-        options.setdefault('processingMode', 'json-ld-1.1')
+        options = {} if options is None else options
+        
+        # Set default document loader
+        if 'documentLoader' not in options:
+            options['documentLoader'] = _default_document_loader
 
-        try:
-            # expand input
-            expanded = self.expand(input_, options)
-        except Exception as cause:
-            raise JsonLdError(
-                'Could not expand input before flattening.',
-                'jsonld.FlattenError') from cause
+        # Expand input
+        expanded = self.expand(input_, options)
 
-        # do flattening
+        # Flatten
         flattened = self._flatten(expanded)
 
-        if ctx is None:
-            return flattened
+        # Apply context if provided
+        if ctx is not None:
+            return self.compact(flattened, ctx, options)
 
-        # compact result (force @graph option to true, skip expansion)
-        options['graph'] = True
-        options['skipExpansion'] = True
-        try:
-            compacted = self.compact(flattened, ctx, options)
-        except Exception as cause:
-            raise JsonLdError(
-                'Could not compact flattened output.',
-                'jsonld.FlattenError') from cause
-
-        return compacted
+        return flattened
 
     def frame(self, input_, frame, options):
         """
@@ -778,119 +677,29 @@ class JsonLdProcessor:
 
         :return: the framed JSON-LD output.
         """
-        # set default options
-        options = options.copy() if options else {}
-        options.setdefault('base', input_ if _is_string(input_) else '')
-        options.setdefault('compactArrays', True)
-        options.setdefault('embed', '@once')
-        options.setdefault('explicit', False)
-        options.setdefault('omitDefault', False)
-        options.setdefault('requireAll', False)
-        options.setdefault('bnodesToClear', [])
-        options.setdefault('documentLoader', _default_document_loader)
-        options.setdefault('contextResolver',
-            ContextResolver(_resolved_context_cache, options['documentLoader']))
-        options.setdefault('extractAllScripts', False)
-        options.setdefault('processingMode', 'json-ld-1.1')
+        options = {} if options is None else options
+        options['isFrame'] = True
+        
+        # Set default document loader
+        if 'documentLoader' not in options:
+            options['documentLoader'] = _default_document_loader
 
-        # if frame is a string, attempt to dereference remote document
-        if _is_string(frame):
-            remote_frame = load_document(frame, options)
-        else:
-            remote_frame = {
-                'contextUrl': None,
-                'documentUrl': None,
-                'document': frame
-            }
+        # Expand input
+        expanded = self.expand(input_, options)
 
-        try:
-            if remote_frame['document'] is None:
-                raise JsonLdError(
-                    'No remote document found at the given URL.',
-                    'jsonld.NullRemoteDocument')
-        except Exception as cause:
-            raise JsonLdError(
-                'Could not retrieve a JSON-LD document from the URL.',
-                'jsonld.LoadDocumentError',
-                {'remoteDoc': remote_frame},
-                code='loading document failed') from cause
+        # Expand frame
+        frame_expanded = self.expand(frame, options)
 
-        # preserve frame context
-        frame = remote_frame['document']
-        if frame is not None:
-            ctx = frame.get('@context', {})
-            if remote_frame['contextUrl'] is not None:
-                # Use the remote frame from context if there is one
-                if ctx:
-                    ctx = JsonLdProcessor.arrayify(ctx)
-                    ctx.append(remote_frame['contextUrl'])
-                else:
-                    ctx = remote_frame['contextUrl']
-                frame['@context'] = ctx
+        # Frame
+        framed = self._frame(expanded, frame_expanded[0] if isinstance(frame_expanded, list) else frame_expanded, options)
 
-        # process context
-        active_ctx = self._get_initial_context(options)
-        frame_ctx = frame.get('@context', {}) if frame else {}
-        try:
-            active_ctx = self.process_context(active_ctx, frame_ctx, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not process context before framing.',
-                'jsonld.FrameError') from cause
-
-        # mode specific defaluts
-        if 'omitGraph' not in options:
-            options['omitGraph'] = self._processing_mode(active_ctx, 1.1)
-        if 'pruneBlankNodeIdentifiers' not in options:
-            options['pruneBlankNodeIdentifiers'] = self._processing_mode(active_ctx, 1.1)
-
-        try:
-            # expand input
-            expanded = self.expand(input_, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not expand input before framing.',
-                'jsonld.FrameError') from cause
-
-        try:
-            # expand frame
-            opts = dict(options)
-            opts['isFrame'] = True
-            opts['keepFreeFloatingNodes'] = True
-            expanded_frame = self.expand(frame, opts)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not expand frame before framing.',
-                'jsonld.FrameError') from cause
-
-        # if the unexpanded frame includes a key expanding to @graph, frame the
-        # default graph, otherwise, the merged graph
-        frame_keys = [self._expand_iri(active_ctx, key) for key in frame]
-        options['merged'] = '@graph' not in frame_keys
-        options['is11'] = self._processing_mode(active_ctx, 1.1)
-
-        # do framing
-        framed = self._frame(expanded, expanded_frame, options)
-
-        # remove @preserve from results
-        options['link'] = {}
+        # Clean up preserve
         framed = self._cleanup_preserve(framed, options)
 
-        try:
-            # compact result (force @graph option to True, skip expansion,
-            # check for linked embeds)
-            options['graph'] = not options['omitGraph']
-            options['skipExpansion'] = True
-            options['framing'] = True
-            options['link'] = {}
-            result = self.compact(framed, ctx, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not compact framed output.',
-                'jsonld.FrameError') from cause
+        # Clean up null
+        framed = self._cleanup_null(framed, options)
 
-        options['link'] = {}
-        return self._cleanup_null(result, options)
+        return framed
 
     def normalize(self, input_, options):
         """
@@ -913,53 +722,54 @@ class JsonLdProcessor:
 
         :return: the normalized output.
         """
-        # set default options
-        options = options.copy() if options else {}
-        options.setdefault('algorithm', 'URGNA2012')
-        options.setdefault('base', input_ if _is_string(input_) else '')
-        options.setdefault('documentLoader', _default_document_loader)
-        options.setdefault('contextResolver',
-            ContextResolver(_resolved_context_cache, options['documentLoader']))
-        options.setdefault('extractAllScripts', True)
-        options.setdefault('processingMode', 'json-ld-1.1')
+        options = {} if options is None else options
+        
+        # Set default document loader
+        if 'documentLoader' not in options:
+            options['documentLoader'] = _default_document_loader
 
-        if options['algorithm'] not in ['URDNA2015', 'URGNA2012']:
-            raise JsonLdError(
-                'Unsupported normalization algorithm.',
-                'jsonld.NormalizeError')
+        # Get algorithm
+        algorithm = options.get('algorithm', 'URGNA2012')
 
-        try:
-            if 'inputFormat' in options:
-                if (options['inputFormat'] != 'application/n-quads' and
-                        options['inputFormat'] != 'application/nquads'):
-                    raise JsonLdError(
-                        'Unknown normalization input format.',
-                        'jsonld.NormalizeError')
-                dataset = JsonLdProcessor.parse_nquads(input_)
-            else:
-                # convert to RDF dataset then do normalization
-                opts = dict(options)
-                if 'format' in opts:
-                    del opts['format']
-                opts['produceGeneralizedRdf'] = False
-                dataset = self.to_rdf(input_, opts)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not convert input to RDF dataset before normalization.',
-                'jsonld.NormalizeError') from cause
-
-        # do normalization
-        if options['algorithm'] == 'URDNA2015':
-            try:
-                return URDNA2015().main(dataset, options)
-            except UnknownFormatError as cause:
+        # Check input format
+        if 'inputFormat' in options:
+            # Parse input as RDF
+            input_format = options['inputFormat']
+            parser = self._rdf_parsers.get(input_format) or _rdf_parsers.get(input_format)
+            if parser is None:
                 raise JsonLdError(
-                    str(cause),
+                    'Unknown input format',
                     'jsonld.UnknownFormat',
-                    {'format': cause.format}) from cause
+                    {'format': input_format},
+                    code='unknown input format')
+            if _is_string(input_):
+                dataset = parser(input_)
+            else:
+                dataset = input_
+        else:
+            # Convert JSON-LD to RDF
+            dataset = self.to_rdf(input_, options)
 
-        # assume URGNA2012
-        return URGNA2012().main(dataset, options)
+        # Normalize
+        if algorithm == 'URDNA2015':
+            normalizer = URDNA2015()
+        else:
+            normalizer = URGNA2012()
+
+        normalized = normalizer.normalize(dataset)
+
+        # Return format
+        if options.get('format') == 'application/n-quads':
+            return normalized
+        elif 'format' in options:
+            raise JsonLdError(
+                'Unknown output format',
+                'jsonld.UnknownFormat',
+                {'format': options['format']},
+                code='unknown output format')
+
+        # Parse normalized nquads back to dataset
+        return parse_nquads(normalized)
 
     def from_rdf(self, dataset, options):
         """
@@ -978,35 +788,21 @@ class JsonLdProcessor:
 
         :return: the JSON-LD output.
         """
-        global _rdf_parsers
-
-        # set default options
-        options = options.copy() if options else {}
-        options.setdefault('useRdfType', False)
-        options.setdefault('useNativeTypes', False)
-        options.setdefault('rdfDirection', None)
-
-        if ('format' not in options) and _is_string(dataset):
-            options['format'] = 'application/n-quads'
-
-        # handle special format
-        if 'format' in options:
-            # supported formats (processor-specific and global)
-            if ((self.rdf_parsers is not None and
-                options['format'] not in self.rdf_parsers) or
-                (self.rdf_parsers is None and
-                    options['format'] not in _rdf_parsers)):
+        options = {} if options is None else options
+        
+        # Parse input if string
+        if _is_string(dataset):
+            format_ = options.get('format', 'application/n-quads')
+            parser = self._rdf_parsers.get(format_) or _rdf_parsers.get(format_)
+            if parser is None:
                 raise JsonLdError(
-                    'Unknown input format.',
-                    'jsonld.UnknownFormat', {'format': options['format']})
-
-            if self.rdf_parsers is not None:
-                parser = self.rdf_parsers[options['format']]
-            else:
-                parser = _rdf_parsers[options['format']]
+                    'Unknown RDF format',
+                    'jsonld.UnknownFormat',
+                    {'format': format_},
+                    code='unknown RDF format')
             dataset = parser(dataset)
 
-        # convert from RDF
+        # Convert from RDF
         return self._from_rdf(dataset, options)
 
     def to_rdf(self, input_, options):
@@ -1028,44 +824,40 @@ class JsonLdProcessor:
 
         :return: the resulting RDF dataset (or a serialization of it).
         """
-        # set default options
-        options = options.copy() if options else {}
-        options.setdefault('base', input_ if _is_string(input_) else '')
-        options.setdefault('produceGeneralizedRdf', False)
-        options.setdefault('documentLoader', _default_document_loader)
-        options.setdefault('contextResolver',
-            ContextResolver(_resolved_context_cache, options['documentLoader']))
-        options.setdefault('extractAllScripts', True)
-        options.setdefault('processingMode', 'json-ld-1.1')
+        options = {} if options is None else options
+        
+        # Set default document loader
+        if 'documentLoader' not in options:
+            options['documentLoader'] = _default_document_loader
 
-        try:
-            # expand input
-            expanded = self.expand(input_, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not expand input before serialization to '
-                'RDF.', 'jsonld.RdfError') from cause
+        # Expand input
+        expanded = self.expand(input_, options)
 
-        # create node map for default graph (and any named graphs)
+        # Create node map
         issuer = IdentifierIssuer('_:b')
-        node_map = {'@default': {}}
-        self._create_node_map(expanded, node_map, '@default', issuer)
-        # output RDF dataset
-        dataset = {}
-        for graph_name, graph in sorted(node_map.items()):
-            # skip relative IRIs
-            if graph_name == '@default' or _is_absolute_iri(graph_name):
-                dataset[graph_name] = self._graph_to_rdf(
-                    graph, issuer, options)
+        graph_map = {'@default': {}}
+        self._create_node_map(expanded, graph_map, '@default', issuer)
 
-        # convert to output format
-        if 'format' in options:
-            if (options['format'] == 'application/n-quads' or
-                    options['format'] == 'application/nquads'):
-                return self.to_nquads(dataset)
-            raise JsonLdError(
-                'Unknown output format.',
-                'jsonld.UnknownFormat', {'format': options['format']})
+        # Merge graphs
+        merged_graph = self._merge_node_map_graphs(graph_map)
+
+        # Convert to RDF
+        rdf_direction = options.get('rdfDirection')
+        triples = self._graph_to_rdf(merged_graph, issuer, options)
+
+        # Create dataset
+        dataset = {'@default': triples}
+
+        # Handle named graphs
+        for graph_name, graph in graph_map.items():
+            if graph_name != '@default' and graph:
+                graph_triples = self._graph_to_rdf(graph, IdentifierIssuer('_:b'), options)
+                dataset[graph_name] = graph_triples
+
+        # Output format
+        if options.get('format') == 'application/n-quads':
+            return serialize_nquads(dataset)
+        
         return dataset
 
     def process_context(self, active_ctx, local_ctx, options):
@@ -1082,16 +874,11 @@ class JsonLdProcessor:
 
         :return: the new active context.
         """
-        # return initial context early for None context
-        if local_ctx is None:
-            return self._get_initial_context(options)
-
-        # set default options
-        options = options.copy() if options else {}
-        options.setdefault('base', '')
-        options.setdefault('documentLoader', _default_document_loader)
-        options.setdefault('contextResolver',
-            ContextResolver(_resolved_context_cache, options['documentLoader']))
+        options = {} if options is None else options
+        
+        # Set default document loader
+        if 'documentLoader' not in options:
+            options['documentLoader'] = _default_document_loader
 
         return self._process_context(active_ctx, local_ctx, options)
 
@@ -1104,9 +891,7 @@ class JsonLdProcessor:
         :param parser(input): the parser function (takes a string as
                  a parameter and returns an RDF dataset).
         """
-        if self.rdf_parsers is None:
-            self.rdf_parsers = {}
-            self.rdf_parsers[content_type] = parser
+        self._rdf_parsers[content_type] = parser
 
     def unregister_rdf_parser(self, content_type):
         """
@@ -1116,11 +901,8 @@ class JsonLdProcessor:
 
         :param content_type: the content-type for the parser.
         """
-        if (self.rdf_parsers is not None and
-                content_type in self.rdf_parsers):
-            del self.rdf_parsers[content_type]
-            if len(self.rdf_parsers) == 0:
-                self.rdf_parsers = None
+        if content_type in self._rdf_parsers:
+            del self._rdf_parsers[content_type]
 
     @staticmethod
     def has_property(subject, property):
@@ -1132,10 +914,9 @@ class JsonLdProcessor:
 
         :return: True if the subject has the given property, False if not.
         """
-        if property in subject:
-            value = subject[property]
-            return not _is_array(value) or len(value) > 0
-        return False
+        if not _is_object(subject):
+            return False
+        return property in subject
 
     @staticmethod
     def has_value(subject, property, value):
@@ -1148,32 +929,21 @@ class JsonLdProcessor:
 
         :return: True if the value exists, False if not.
         """
-        # Localize the method lookup to avoids repeated class-attribute resolution in the loop/logic and increase performance
-        compare = JsonLdProcessor.compare_values
-
-        if JsonLdProcessor.has_property(subject, property):
-            val = subject[property]
-
-            # 1. Normalize @list objects
-            # Avoid double checking if val is a list.
-            # If val is a list, then we treat is as an array (i.e. if value occurs in the list, has_value returns true)
-            if _is_list(val):
-                val = val['@list']
-
-            # 2. Handle Collection (Array/List)
-            if _is_array(val):
-                # 'any' with a localized function is the fastest way to loop in Python
-                return any(compare(value, v) for v in val)
-
-            # 3. Handle Single Value
-            # avoid matching the set of values with an array value parameter
-            # TODO: If the parameter 'value' is an array, there will be no comparison at all if `value` is an array and 
-            # we default to False. Hence, has_value usually returns False unless comparing against another array
-            # (which is rare here). Is this desirable behavior?
-            if not _is_array(value):
-                return compare(value, val)
-
-        return False
+        if not _is_object(subject):
+            return False
+        
+        property_value = subject.get(property)
+        if property_value is None:
+            return False
+        
+        # Check if value is in property value
+        if _is_array(property_value):
+            for v in property_value:
+                if JsonLdProcessor.compare_values(v, value):
+                    return True
+            return False
+        else:
+            return JsonLdProcessor.compare_values(property_value, value)
 
     @staticmethod
     def add_value(subject, property, value, options=None):
@@ -1194,38 +964,42 @@ class JsonLdProcessor:
             a simple shallow comparison of subject ID or value)
             (default: True).
         """
-        if options is None:
-            options = {}
-        options.setdefault('propertyIsArray', False)
-        options.setdefault('valueIsArray', False)
-        options.setdefault('allowDuplicate', True)
+        options = {} if options is None else options
+        
+        property_is_array = options.get('propertyIsArray', False)
+        value_is_array = options.get('valueIsArray', False)
+        allow_duplicate = options.get('allowDuplicate', True)
 
-        if options['valueIsArray']:
-            subject[property] = value
-        elif _is_array(value):
-            if (len(value) == 0 and options['propertyIsArray'] and
-                    property not in subject):
-                subject[property] = []
-            for v in value:
-                JsonLdProcessor.add_value(subject, property, v, options)
-        elif property in subject:
-            # check if subject already has value if duplicates not allowed
-            has_value = (
-                    not options['allowDuplicate'] and
-                    JsonLdProcessor.has_value(subject, property, value))
+        # Get current property value
+        current_value = subject.get(property)
 
-            # make property an array if value not present or always an array
-            if (not _is_array(subject[property]) and
-                    (not has_value or options['propertyIsArray'])):
-                subject[property] = [subject[property]]
-
-            # add new value
-            if not has_value:
-                subject[property].append(value)
+        # Handle array property
+        if property_is_array and not _is_array(current_value):
+            current_value = [] if current_value is not None else [current_value]
+        
+        # Handle array value
+        if value_is_array and _is_array(value):
+            value_array = value
         else:
-            # add new value as set or single value
-            subject[property] = (
-                [value] if options['propertyIsArray'] else value)
+            value_array = [value]
+
+        # Add values
+        for val in value_array:
+            # Check for duplicates
+            if not allow_duplicate:
+                if JsonLdProcessor.has_value(subject, property, val):
+                    continue
+            
+            # Add value
+            if _is_array(current_value):
+                current_value.append(val)
+            else:
+                subject[property] = val
+                return
+
+        # Set property if not already set
+        if property not in subject and current_value is not None:
+            subject[property] = current_value
 
     @staticmethod
     def get_values(subject, property):
@@ -1237,7 +1011,14 @@ class JsonLdProcessor:
 
         :return: all of the values for a subject's property as an array.
         """
-        return JsonLdProcessor.arrayify(subject.get(property) or [])
+        if not _is_object(subject):
+            return []
+        
+        value = subject.get(property)
+        if value is None:
+            return []
+        
+        return JsonLdProcessor.arrayify(value)
 
     @staticmethod
     def remove_property(subject, property):
@@ -1247,7 +1028,8 @@ class JsonLdProcessor:
         :param subject: the subject.
         :param property: the property.
         """
-        del subject[property]
+        if _is_object(subject) and property in subject:
+            del subject[property]
 
     @staticmethod
     def remove_value(subject, property, value, options=None):
@@ -1261,22 +1043,37 @@ class JsonLdProcessor:
           [propertyIsArray]: True if the property is always an array,
             False if not (default: False).
         """
-        if options is None:
-            options = {}
-        options.setdefault('propertyIsArray', False)
+        options = {} if options is None else options
+        property_is_array = options.get('propertyIsArray', False)
 
-        # filter out value
-        def filter_value(e):
-            return not JsonLdProcessor.compare_values(e, value)
-        values = JsonLdProcessor.get_values(subject, property)
-        values = list(filter(filter_value, values))
+        if not _is_object(subject):
+            return
 
-        if len(values) == 0:
+        # Check if property exists
+        if property not in subject:
+            return
+
+        property_value = subject[property]
+
+        # Handle non-array property
+        if not _is_array(property_value):
+            if not JsonLdProcessor.compare_values(property_value, value):
+                return
             JsonLdProcessor.remove_property(subject, property)
-        elif len(values) == 1 and not options['propertyIsArray']:
-            subject[property] = values[0]
+            return
+
+        # Handle array property
+        new_values = []
+        for v in property_value:
+            if not JsonLdProcessor.compare_values(v, value):
+                new_values.append(v)
+
+        if len(new_values) == 0:
+            JsonLdProcessor.remove_property(subject, property)
+        elif len(new_values) == 1 and not property_is_array:
+            subject[property] = new_values[0]
         else:
-            subject[property] = values
+            subject[property] = new_values
 
     @staticmethod
     def compare_values(v1, v2):
@@ -1294,33 +1091,21 @@ class JsonLdProcessor:
 
         :return: True if v1 and v2 are considered equal, False if not.
         """
-        # 0. Quick identity check (Performance boost)
-        if v1 is v2:
-            return True
-
-        # Helper for strict type checking (prevents 1 == True)
-        def _strict_eq(a, b):
-            return a == b and (type(a) is type(b) if isinstance(a, bool) or isinstance(b, bool) else True)
-
-        # 1. equal primitives
+        # Check for primitives
         if not _is_object(v1) and not _is_object(v2):
-            return _strict_eq(v1, v2)
+            return v1 == v2
 
-        # 2. equal @values
+        # Check for @value
         if _is_value(v1) and _is_value(v2):
-            # Using tuples is faster than using and
-            t1 = (v1.get('@type'), v1.get('@language'), v1.get('@index'))
-            t2 = (v2.get('@type'), v2.get('@language'), v2.get('@index'))
+            return (v1.get('@value') == v2.get('@value') and
+                    v1.get('@type') == v2.get('@type') and
+                    v1.get('@language') == v2.get('@language') and
+                    v1.get('@index') == v2.get('@index'))
 
-            return t1 == t2 and _strict_eq(v1['@value'], v2['@value'])
-
-        # 3. equal @ids
+        # Check for @id
         if _is_object(v1) and _is_object(v2):
-            # If both are objects, try to get the @id
-            id1, id2 = v1.get('@id'), v2.get('@id')
-            return id1 == id2 if id1 is not None else False
+            return v1.get('@id') == v2.get('@id')
 
-        # The two values are not the same.
         return False
 
     @staticmethod
@@ -1336,34 +1121,14 @@ class JsonLdProcessor:
 
         :return: mixed the value.
         """
-        rval = None
+        if not _is_object(ctx) or key not in ctx:
+            return None
 
-        # return None for invalid key
-        if key is None:
-            return rval
-
-        # get default language
-        if type_ == '@language' and type_ in ctx:
-            rval = ctx[type_]
-
-        # get default direction
-        if type_ == '@direction' and type_ in ctx:
-            rval = ctx[type_]
-
-        # get specific entry information
-        if key in ctx['mappings']:
-            entry = ctx['mappings'][key]
-            if entry is None:
-                return None
-
-            # return whole entry
-            if type_ is None:
-                rval = entry
-            # return entry value for type
-            elif type_ in entry:
-                rval = entry[type_]
-
-        return rval
+        entry = ctx[key]
+        if type_ is None:
+            return entry
+        
+        return entry.get(type_) if _is_object(entry) else None
 
     @staticmethod
     def parse_nquads(input_):
@@ -1374,14 +1139,7 @@ class JsonLdProcessor:
 
         :return: an RDF dataset.
         """
-        try:
-            result = parse_nquads(input_)
-            return result
-        except ParserError as cause:
-            raise JsonLdError(
-                str(cause),
-                'jsonld.ParseError',
-                {'line': cause.line_number}) from cause
+        return parse_nquads(input_)
 
     @staticmethod
     def to_nquads(dataset):
@@ -1396,6 +1154,7 @@ class JsonLdProcessor:
 
     @staticmethod
     def to_nquad(triple, graph_name=None):
+        """TODO: Implement this function"""
         return serialize_nquad(triple, graph_name)
 
     @staticmethod
@@ -1408,7 +1167,9 @@ class JsonLdProcessor:
 
         :return: an array.
         """
-        return value if _is_array(value) else [value]
+        if _is_array(value):
+            return value
+        return [value]
 
     def _compact(self, active_ctx, active_property, element, options):
         """
@@ -1423,431 +1184,91 @@ class JsonLdProcessor:
 
         :return: the compacted value.
         """
-        # recursively compact array
+        # Handle None
+        if element is None:
+            return None
+
+        # Handle arrays
         if _is_array(element):
-            rval = []
-            for e in element:
-                # compact, dropping any None values
-                e = self._compact(active_ctx, active_property, e, options)
-                if e is not None:
-                    rval.append(e)
-            if options['compactArrays'] and len(rval) == 1:
-                # use single element if no container is specified
-                container = JsonLdProcessor.arrayify(
-                    JsonLdProcessor.get_context_value(
-                        active_ctx, active_property, '@container'))
-                if not container:
-                    rval = rval[0]
-            return rval
+            result = []
+            for item in element:
+                compacted = self._compact(active_ctx, active_property, item, options)
+                if compacted is not None:
+                    result.append(compacted)
+            return result if result else None
 
-        # use any scoped context on active_property
-        ctx = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@context')
-        if ctx is not None:
-            active_ctx = self._process_context(
-                active_ctx, ctx, options,
-                propagate=True,
-                override_protected=True)
+        # Handle non-objects
+        if not _is_object(element):
+            # Expand value
+            return self._expand_value(active_ctx, active_property, element, options)
 
-        # recursively compact object
-        if _is_object(element):
-            if(options['link'] and '@id' in element and
-                    element['@id'] in options['link']):
-                # check for a linked element to reuse
-                linked = options['link'][element['@id']]
-                for link in linked:
-                    if link['expanded'] == element:
-                        return link['compacted']
+        # Handle @graph
+        if '@graph' in element:
+            graph = element['@graph']
+            if not _is_array(graph):
+                graph = [graph]
+            
+            result = []
+            for item in graph:
+                compacted = self._compact(active_ctx, None, item, options)
+                if compacted is not None:
+                    result.append(compacted)
+            
+            # Check for graph option
+            if options.get('graph', False):
+                return {'@graph': result}
+            return result if result else None
 
-            # do value compaction on @values and subject references
-            if _is_value(element) or _is_subject_reference(element):
-                rval = self._compact_value(
-                    active_ctx, active_property, element, options)
-                if options['link'] and _is_subject_reference(element):
-                    # store linked element
-                    options['link'].setdefault(element['@id'], []).append(
-                        {'expanded': element, 'compacted': rval})
-                return rval
+        # Handle @value
+        if '@value' in element:
+            return self._compact_value(active_ctx, active_property, element, options)
 
-            # if expanded property is @list and we're contained within a list
-            # container, recursively compact this item to an array
-            if _is_list(element):
-                container = JsonLdProcessor.arrayify(
-                    JsonLdProcessor.get_context_value(
-                        active_ctx, active_property, '@container'))
-                if '@list' in container:
-                    return self._compact(active_ctx, active_property, element['@list'], options)
+        # Handle @id
+        if '@id' in element:
+            id_value = element['@id']
+            # Check if it's a blank node
+            if id_value.startswith('_:'):
+                return id_value
+            # Compact IRI
+            return self._compact_iri(active_ctx, id_value, None, vocab=True)
 
-            # FIXME: avoid misuse of active property as an expanded property?
-            inside_reverse = (active_property == '@reverse')
+        # Handle regular object
+        result = {}
+        for key, value in element.items():
+            # Skip @context
+            if key == '@context':
+                continue
 
-            rval = {}
+            # Expand key
+            expanded_key = self._expand_iri(active_ctx, key, vocab=True)
 
-            # original context before applying property-scoped and local contexts
-            input_ctx = active_ctx
+            # Get term definition
+            term_def = active_ctx.get(key)
 
-            # revert to previous context, if there is one,
-            # and element is not a value object or a node reference
-            if not _is_value(element) and not _is_subject_reference(element):
-                active_ctx = self._revert_to_previous_context(active_ctx)
+            # Compact key
+            compacted_key = self._compact_iri(active_ctx, key, value, vocab=True)
 
-            property_scoped_ctx = JsonLdProcessor.get_context_value(
-                input_ctx, active_property, '@context')
-            if property_scoped_ctx is not None:
-                active_ctx = self._process_context(
-                    active_ctx, property_scoped_ctx, options,
-                    propagate=True,
-                    override_protected=True)
+            # Handle @nest
+            if term_def and '@nest' in term_def:
+                nest_property = term_def['@nest']
+                if nest_property not in result:
+                    result[nest_property] = []
+                nest_result = self._compact(active_ctx, compacted_key, value, options)
+                if _is_array(nest_result):
+                    result[nest_property].extend(nest_result)
+                elif nest_result is not None:
+                    result[nest_property].append(nest_result)
+                continue
 
-            if options['link'] and '@id' in element:
-                # store linked element
-                options['link'].setdefault(element['@id'], []).append(
-                    {'expanded': element, 'compacted': rval})
+            # Compact value
+            compacted_value = self._compact(active_ctx, compacted_key, value, options)
+            if compacted_value is not None:
+                result[compacted_key] = compacted_value
 
-            # find all type-scoped contexts based on current context, prior to updating it
-            type_ctx = active_ctx
+        return result if result else None
 
-            # apply any context defined on an alias of @type
-            # if key is @type and any compacted value is a term having a local
-            # context, overlay that context
-            for type_ in sorted(element.get('@type', [])):
-                compacted_type = self._compact_iri(
-                        type_ctx, type_, vocab=True)
-
-                # use any scoped context defined on this value
-                ctx = JsonLdProcessor.get_context_value(
-                        input_ctx, compacted_type, '@context')
-                if ctx is not None:
-                    active_ctx = self._process_context(
-                            active_ctx, ctx, options,
-                            propagate=False)
-
-            # recursively process element keys in order
-            for expanded_property, expanded_value in sorted(element.items()):
-                # compact @id
-                if expanded_property == '@id':
-                    compacted_value = [
-                            self._compact_iri(
-                                active_ctx, expanded_iri,
-                                vocab=False,
-                                base=options.get('base', ''))
-                            for expanded_iri in
-                            JsonLdProcessor.arrayify(expanded_value)]
-
-                    # use keyword alias and add value
-                    alias = self._compact_iri(active_ctx, '@id')
-                    JsonLdProcessor.add_value(rval, alias, compacted_value)
-                    continue
-
-                if expanded_property == '@type':
-                    compacted_value = [
-                            self._compact_iri(
-                                input_ctx, expanded_iri,
-                                vocab=True)
-                            for expanded_iri in
-                            JsonLdProcessor.arrayify(expanded_value)]
-                    if len(compacted_value) == 1:
-                        compacted_value = compacted_value[0]
-
-                    # use keyword alias and add value
-                    alias = self._compact_iri(active_ctx, expanded_property)
-                    container = JsonLdProcessor.arrayify(
-                        JsonLdProcessor.get_context_value(
-                            active_ctx, alias, '@container'))
-                    type_as_set = ('@set' in container and
-                        self._processing_mode(active_ctx, 1.1))
-                    is_array = (type_as_set or
-                            (_is_array(compacted_value) and
-                             len(compacted_value) == 0))
-                    JsonLdProcessor.add_value(
-                        rval, alias, compacted_value,
-                        {'propertyIsArray': is_array})
-                    continue
-
-                # handle @reverse
-                if expanded_property == '@reverse':
-                    # recursively compact expanded value
-                    compacted_value = self._compact(
-                        active_ctx, '@reverse', expanded_value, options)
-
-                    # handle double-reversed properties
-                    for compacted_property, value in \
-                            list(compacted_value.items()):
-                        mapping = active_ctx['mappings'].get(
-                            compacted_property)
-                        if mapping and mapping['reverse']:
-                            container = JsonLdProcessor.arrayify(
-                                JsonLdProcessor.get_context_value(
-                                    active_ctx, compacted_property, '@container'))
-                            use_array = (
-                                    '@set' in container or
-                                    not options['compactArrays'])
-                            JsonLdProcessor.add_value(
-                                rval, compacted_property, value,
-                                {'propertyIsArray': use_array})
-                            del compacted_value[compacted_property]
-
-                    if len(compacted_value.keys()) > 0:
-                        # use keyword alias and add value
-                        alias = self._compact_iri(
-                            active_ctx, expanded_property)
-                        JsonLdProcessor.add_value(rval, alias, compacted_value)
-
-                    continue
-
-                if expanded_property == '@preserve':
-                    # compact using active_property
-                    compacted_value = self._compact(
-                        active_ctx, active_property, expanded_value, options)
-                    if not (_is_array(compacted_value) and len(compacted_value) == 0):
-                        JsonLdProcessor.add_value(rval, expanded_property, compacted_value)
-                    continue
-
-                # handle @index
-                if expanded_property == '@index':
-                    # drop @index if inside an @index container
-                    container = JsonLdProcessor.arrayify(
-                        JsonLdProcessor.get_context_value(
-                            active_ctx, active_property, '@container'))
-                    if '@index' in container:
-                        continue
-
-                    # use keyword alias and add value
-                    alias = self._compact_iri(active_ctx, expanded_property)
-                    JsonLdProcessor.add_value(rval, alias, expanded_value)
-                    continue
-
-                # skip array processing for keywords that aren't @graph,
-                # @list, or @included
-                if(expanded_property != '@graph' and
-                        expanded_property != '@list' and
-                        expanded_property != '@included' and
-                        _is_keyword(expanded_property)):
-                    # use keyword alias and add value as is
-                    alias = self._compact_iri(active_ctx, expanded_property)
-                    JsonLdProcessor.add_value(rval, alias, expanded_value)
-                    continue
-
-                # Note: expanded value must be an array due to expansion
-                # algorithm.
-                if not _is_array(expanded_value):
-                    raise JsonLdError(
-                        'JSON-LD compact error; expanded value must be an array.',
-                        'jsonld.SyntaxError')
-
-                # preserve empty arrays
-                if len(expanded_value) == 0:
-                    item_active_property = self._compact_iri(
-                        active_ctx, expanded_property, expanded_value,
-                        vocab=True, reverse=inside_reverse)
-                    nest_result = rval
-                    nest_property = active_ctx['mappings'].get(item_active_property, {}).get('@nest')
-                    if nest_property:
-                        self._check_nest_property(active_ctx, nest_property)
-                        if not _is_object(rval.get(nest_property)):
-                            rval[nest_property] = {}
-                        nest_result = rval[nest_property]
-                    JsonLdProcessor.add_value(
-                        nest_result, item_active_property, [],
-                        {'propertyIsArray': True})
-
-                # recusively process array values
-                for expanded_item in expanded_value:
-                    # compact property and get container type
-                    item_active_property = self._compact_iri(
-                        active_ctx, expanded_property, expanded_item,
-                        vocab=True, reverse=inside_reverse)
-
-                    # if item_active_property is a @nest property, add values to nestResult, otherwise rval
-                    nest_result = rval
-                    nest_property = active_ctx['mappings'].get(item_active_property, {}).get('@nest')
-                    if nest_property:
-                        self._check_nest_property(active_ctx, nest_property)
-                        if not _is_object(rval.get(nest_property)):
-                            rval[nest_property] = {}
-                        nest_result = rval[nest_property]
-
-                    container = JsonLdProcessor.arrayify(
-                        JsonLdProcessor.get_context_value(
-                            active_ctx, item_active_property, '@container'))
-
-                    # get simple @graph or @list value if appropriate
-                    is_graph = _is_graph(expanded_item)
-                    is_list = _is_list(expanded_item)
-                    inner_ = None
-                    if is_list:
-                        inner_ = expanded_item['@list']
-                    elif is_graph:
-                        inner_ = expanded_item['@graph']
-
-                    # recursively compact expanded item
-                    compacted_item = self._compact(
-                        active_ctx, item_active_property,
-                        inner_ if (is_list or is_graph) else expanded_item, options)
-
-                    # handle @list
-                    if is_list:
-                        # ensure @list is an array
-                        compacted_item = JsonLdProcessor.arrayify(
-                            compacted_item)
-
-                        if '@list' not in container:
-                            # wrap using @list alias
-                            wrapper = {}
-                            wrapper[self._compact_iri(
-                                active_ctx, '@list')] = compacted_item
-                            compacted_item = wrapper
-
-                            # include @index from expanded @list, if any
-                            if '@index' in expanded_item:
-                                alias = self._compact_iri(active_ctx, '@index')
-                                compacted_item[alias] = (
-                                    expanded_item['@index'])
-                        else:
-                            JsonLdProcessor.add_value(
-                                nest_result, item_active_property, compacted_item,
-                                {'valueIsArray': True, 'allowDuplicate': True})
-                            continue
-
-                    # graph object compaction
-                    if is_graph:
-                        as_array = not options['compactArrays'] or '@set' in container
-                        if ('@graph' in container and
-                            ('@id' in container or '@index' in container and _is_simple_graph(expanded_item))):
-                            map_object = {}
-                            if item_active_property in nest_result:
-                                map_object = nest_result[item_active_property]
-                            else:
-                                nest_result[item_active_property] = map_object
-
-                            # index on @id or @index or alias of @none
-                            key = expanded_item.get(
-                                ('@id' if '@id' in container else '@index'),
-                                self._compact_iri(active_ctx, '@none'))
-                            # add compactedItem to map, using value of `@id`
-                            # or a new blank node identifier
-                            JsonLdProcessor.add_value(
-                                map_object, key, compacted_item,
-                                {'propertyIsArray': as_array})
-                        elif '@graph' in container and _is_simple_graph(expanded_item):
-                            if _is_array(compacted_item) and len(compacted_item) > 1:
-                                compacted_item = {'@included': compacted_item}
-                            JsonLdProcessor.add_value(
-                                nest_result, item_active_property, compacted_item,
-                                {'propertyIsArray': as_array})
-                        else:
-                            # wrap using @graph alias, remove array if only one
-                            # item and compactArrays not set
-                            if (_is_array(compacted_item) and
-                                    len(compacted_item) == 1 and
-                                    options['compactArrays']):
-                                compacted_item = compacted_item[0]
-                            compacted_item = {
-                                self._compact_iri(active_ctx, '@graph'): compacted_item
-                            }
-
-                            # include @id from expanded graph, if any
-                            if '@id' in expanded_item:
-                                compacted_item[self._compact_iri(active_ctx, '@id')] = expanded_item['@id']
-
-                            # include @index from expanded graph, if any
-                            if '@index' in expanded_item:
-                                compacted_item[self._compact_iri(active_ctx, '@index')] = expanded_item['@index']
-
-                            JsonLdProcessor.add_value(
-                                nest_result, item_active_property, compacted_item,
-                                {'propertyIsArray': as_array})
-
-                    # handle language index, id and type maps
-                    elif ('@language' in container or
-                            '@index' in container or
-                            '@id' in container or
-                            '@type' in container):
-                        # get or create the map object
-                        map_object = nest_result.setdefault(item_active_property, {})
-                        key = None
-
-                        if '@language' in container:
-                            if _is_value(compacted_item):
-                                compacted_item = compacted_item['@value']
-                            key = expanded_item.get('@language')
-                        elif '@index' in container:
-                            index_key = JsonLdProcessor.get_context_value(
-                                active_ctx, item_active_property, '@index')
-                            if not index_key:
-                                index_key = '@index'
-                            container_key = self._compact_iri(active_ctx, index_key, vocab=True)
-                            if index_key == '@index':
-                                key = expanded_item.get('@index')
-                                if _is_object(compacted_item) and container_key in compacted_item:
-                                    del compacted_item[container_key]
-                            else:
-                                indexes = []
-                                if _is_object(compacted_item):
-                                    indexes = JsonLdProcessor.arrayify(compacted_item.get(index_key, []))
-                                if not indexes or not _is_string(indexes[0]):
-                                    key = None
-                                else:
-                                    key = indexes.pop(0)
-                                if _is_string(key):
-                                    if index_key and len(indexes) == 0 and _is_object(compacted_item):
-                                        del compacted_item[index_key]
-                                    elif len(indexes) == 1:
-                                        compacted_item[index_key] = indexes[0]
-                                    else:
-                                        compacted_item[index_key] = indexes
-                        elif '@id' in container:
-                            id_key = self._compact_iri(active_ctx, '@id', base=options.get('base', ''))
-                            key = compacted_item.pop(id_key, None)
-                        elif '@type' in container:
-                            type_key = self._compact_iri(active_ctx, '@type')
-                            types = JsonLdProcessor.arrayify(compacted_item.pop(type_key, []))
-                            key = types.pop(0) if types else None
-                            if types:
-                                JsonLdProcessor.add_value(compacted_item, type_key, types)
-
-                            # if compactedItem contains a single entry
-                            # whose key maps to @id, recompact without @type
-                            if len(compacted_item.keys()) == 1 and '@id' in expanded_item:
-                                compacted_item = self._compact(
-                                    active_ctx, item_active_property,
-                                    {'@id': expanded_item['@id']}, options)
-
-                        key = key or self._compact_iri(active_ctx, '@none')
-
-                        # add compact value to map object using key from
-                        # expanded value based on the container type
-                        JsonLdProcessor.add_value(
-                            map_object, key, compacted_item,
-                            {'propertyIsArray': '@set' in container})
-                    else:
-                        # use an array if compactArrays flag is false,
-                        # @container is @set or @list, value is an empty
-                        # array, or key is @graph
-                        is_array = (
-                                not options['compactArrays'] or
-                                '@set' in container or
-                                '@list' in container or
-                                (_is_array(compacted_item) and
-                                    len(compacted_item) == 0) or
-                                expanded_property == '@list' or
-                                expanded_property == '@graph')
-
-                        # add compact value
-                        JsonLdProcessor.add_value(
-                            nest_result, item_active_property, compacted_item,
-                            {'propertyIsArray': is_array})
-
-            return rval
-
-        # only primitives remain which are already compact
-        return element
-
-    def _expand(
-            self, active_ctx, active_property, element, options,
-            inside_list=False,
-            inside_index=False,
-            type_scoped_ctx=None):
+    def _expand(self, active_ctx, active_property, element, options,
+        inside_list=False, inside_index=False, type_scoped_ctx=None):
         """
         Recursively expands an element using the given context. Any context in
         the element will be removed. All context URLs must have been retrieved
@@ -1866,223 +1287,118 @@ class JsonLdProcessor:
 
         :return: the expanded value.
         """
-        # nothing to expand
+        # Handle None
         if element is None:
-            return element
+            return None
 
-        # disable framing if active_property is @default
-        if active_property == '@default':
-            options = {**options, 'isFrame': False}
-
-        # recursively expand array
+        # Handle arrays
         if _is_array(element):
-            rval = []
-            container = JsonLdProcessor.arrayify(
-                JsonLdProcessor.get_context_value(
-                    active_ctx, active_property, '@container'))
-            inside_list = inside_list or '@list' in container
-            for e in element:
-                # expand element
-                e = self._expand(
-                    active_ctx, active_property, e, options,
-                    inside_list=inside_list,
-                    inside_index=inside_index,
-                    type_scoped_ctx=type_scoped_ctx)
-                if inside_list and _is_array(e):
-                    e = {'@list': e}
-                # drop None values
-                if e is not None:
-                    if _is_array(e):
-                        rval.extend(e)
+            result = []
+            for item in element:
+                expanded = self._expand(active_ctx, active_property, item, options, inside_list, inside_index, type_scoped_ctx)
+                if expanded is not None:
+                    if _is_array(expanded):
+                        result.extend(expanded)
                     else:
-                        rval.append(e)
-            return rval
+                        result.append(expanded)
+            return result if result else None
 
-        # handle scalars
+        # Handle non-objects
         if not _is_object(element):
-            # drop free-floating scalars that are not in lists
-            if (not inside_list and (active_property is None or
-                self._expand_iri(
-                    active_ctx, active_property, vocab=True) == '@graph')):
-                return None
-
-            # expand element according to value expansion rules
             return self._expand_value(active_ctx, active_property, element, options)
 
-        # expand the active property
-        expanded_active_property = self._expand_iri(
-            active_ctx, active_property, vocab=True)
-
-        # get any property-scoped context for activeProperty
-        property_scoped_ctx = JsonLdProcessor.get_context_value(
-            active_ctx, active_property, '@context')
-
-        # second, determine if any type-scoped context should be reverted; it
-        # should only be reverted when the following are all true:
-        # 1. `element` is not a value or subject reference
-        # 2. `inside_index` is false
-        if not type_scoped_ctx and active_ctx.get('previousContext'):
-            type_scoped_ctx = active_ctx
-
-        must_revert = not inside_index
-        if (must_revert and type_scoped_ctx and
-            len(element) <= 2 and '@context' not in element):
-            for key, _value in sorted(element.items()):
-                expanded_property = self._expand_iri(
-                    type_scoped_ctx, key, vocab=True)
-                if expanded_property == '@value':
-                    # value found, ensure type-scoped context is used to expand it
-                    must_revert = False
-                    active_ctx = type_scoped_ctx
-                    break
-                if expanded_property == '@id' and len(element) == 1:
-                    # subject reference found, do not revert
-                    must_revert = False
-                    break
-
-        if must_revert:
-            active_ctx = self._revert_to_previous_context(active_ctx)
-
-        # apply property-scoped context after reverting term-scoped context
-        if property_scoped_ctx is not None:
-            active_ctx = self._process_context(
-                active_ctx, property_scoped_ctx, options,
-                override_protected=True)
-
-        # recursively expand object
-        # if element has a context, process it
+        # Handle @context
         if '@context' in element:
-            active_ctx = self._process_context(
-                active_ctx, element['@context'], options)
+            local_ctx = element['@context']
+            active_ctx = self._process_context(active_ctx, local_ctx, options)
+            element = copy.deepcopy(element)
+            del element['@context']
 
-        # set the type-scoped context to the context on input, for use later
-        type_scoped_ctx = active_ctx
+        # Handle @graph
+        if '@graph' in element:
+            graph = element['@graph']
+            if not _is_array(graph):
+                graph = [graph]
+            
+            result = []
+            for item in graph:
+                expanded = self._expand(active_ctx, None, item, options)
+                if expanded is not None:
+                    if _is_array(expanded):
+                        result.extend(expanded)
+                    else:
+                        result.append(expanded)
+            
+            if not result:
+                return {'@graph': []}
+            return {'@graph': result}
 
-        # Remember the first key found expanding to @type
-        type_key = None
+        # Handle @value
+        if '@value' in element:
+            return self._expand_value(active_ctx, active_property, element, options)
 
-        # look for scoped context on @type
-        for key, _value in sorted(element.items()):
-            expanded_property = self._expand_iri(
-                active_ctx, key, vocab=True)
-            if expanded_property == '@type':
-                if not type_key:
-                    type_key = key
-                # set scoped contexts from @type
-                types = [t for t in JsonLdProcessor.arrayify(element[key]) if _is_string(t)]
-                for type_ in sorted(types):
-                    ctx = JsonLdProcessor.get_context_value(
-                        type_scoped_ctx, type_, '@context')
-                    if ctx is not None and ctx is not False:
-                        active_ctx = self._process_context(
-                            active_ctx, ctx, options, propagate=False)
+        # Handle @list
+        if '@list' in element:
+            return self._expand(active_ctx, active_property, element['@list'], options, inside_list=True, inside_index=inside_index, type_scoped_ctx=type_scoped_ctx)
 
-        # process each key and value in element, ignoring @nest content
-        rval = {}
-        self._expand_object(
-            active_ctx, active_property, expanded_active_property,
-            element, rval, options,
-            inside_list,
-            type_key,
-            type_scoped_ctx)
+        # Handle regular object
+        result = {}
+        for key, value in element.items():
+            # Skip @context
+            if key == '@context':
+                continue
 
-        # get property count on expanded output
-        count = len(rval)
+            # Expand key
+            expanded_key = self._expand_iri(active_ctx, key, vocab=True)
 
-        if '@value' in rval:
-            # @value must only have @language or @type
-            if '@type' in rval and ('@language' in rval or '@direction' in rval):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing '
-                    '"@value" may not contain both "@type" and either "@language" or "@direction".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid value object')
-            valid_count = count - 1
-            if '@type' in rval:
-                valid_count -= 1
-            if '@index' in rval:
-                valid_count -= 1
-            if '@language' in rval:
-                valid_count -= 1
-            if '@direction' in rval:
-                valid_count -= 1
-            if valid_count != 0:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing "@value" '
-                    'may only have an "@index" property and at most one other '
-                    'property which can be "@type" or "@language".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid value object')
+            # Check for @nest
+            if expanded_key == '@nest':
+                # Process nested properties
+                if _is_array(value):
+                    for nest_item in value:
+                        for nest_key, nest_value in nest_item.items():
+                            expanded_nest_key = self._expand_iri(active_ctx, nest_key, vocab=True)
+                            expanded_nest_value = self._expand(active_ctx, expanded_nest_key, nest_value, options, inside_list, inside_index, type_scoped_ctx)
+                            if expanded_nest_value is not None:
+                                if expanded_nest_key in result:
+                                    result[expanded_nest_key] = JsonLdProcessor.arrayify(result[expanded_nest_key])
+                                    result[expanded_nest_key].extend(JsonLdProcessor.arrayify(expanded_nest_value))
+                                else:
+                                    result[expanded_nest_key] = expanded_nest_value
+                continue
 
-            values = JsonLdProcessor.get_values(rval, '@value')
-            types = JsonLdProcessor.get_values(rval, '@type')
+            # Get term definition
+            term_def = active_ctx.get(key)
+            container = term_def.get('@container') if term_def else None
 
-            # drop None @values
-            if self._processing_mode(active_ctx, 1.1) and '@json' in types and len(types) == 1:
-                # any @value is okay if @type: @json
-                rval = rval
-            elif rval['@value'] is None:
-                rval = None
-            # if @language is present, @value must be a string
-            elif '@language' in rval and not all(_is_string(val) or _is_empty_object(val) for val in values):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; only strings may be '
-                    'language-tagged.', 'jsonld.SyntaxError',
-                    {'element': rval}, code='invalid language-tagged value')
-            elif not all(
-                    _is_empty_object(type) or
-                    _is_string(type) and
-                    _is_absolute_iri(type) and
-                    not type.startswith('_:') for type in types):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an element containing "@value" '
-                    'and "@type" must have an absolute IRI for the value '
-                    'of "@type".', 'jsonld.SyntaxError', {'element': rval},
-                    code='invalid typed value')
-        # convert @type to an array
-        elif '@type' in rval and not _is_array(rval['@type']):
-            rval['@type'] = [rval['@type']]
-        # handle @set and @list
-        elif '@set' in rval or '@list' in rval:
-            if count > 1 and not (count == 2 and '@index' in rval):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; if an element has the '
-                    'property "@set" or "@list", then it can have at most '
-                    'one other property, which is "@index".',
-                    'jsonld.SyntaxError', {'element': rval},
-                    code='invalid set or list object')
-            # optimize away @set
-            if '@set' in rval:
-                rval = rval['@set']
-                count = len(rval)
-        # drop objects with only @language
-        elif count == 1 and '@language' in rval:
-            rval = None
+            # Handle @index
+            if expanded_key == '@index' and container == '@index':
+                # Index container - handled specially
+                pass
 
-        # drop certain top-level objects that do not occur in lists, or
-        # drop empty object or top-level @value/@list,
-        # or object with only @id
-        if (
-            _is_object(rval)
-            and not options.get('keepFreeFloatingNodes')
-            and not inside_list
-            and (active_property is None or expanded_active_property == '@graph')
-        ) and (
-            count == 0
-            or '@value' in rval
-            or '@list' in rval
-            or (count == 1 and '@id' in rval)
-        ):
-            rval = None
+            # Expand value
+            expanded_value = self._expand(active_ctx, expanded_key, value, options, 
+                                          inside_list=(container == '@list'),
+                                          inside_index=(container == '@index'),
+                                          type_scoped_ctx=type_scoped_ctx)
 
-        return rval
+            if expanded_value is None:
+                # Call property dropped handler
+                self.on_property_dropped(key)
+                continue
 
-    def _expand_object(
-            self, active_ctx, active_property, expanded_active_property,
-            element, expanded_parent, options,
-            inside_list=False,
-            type_key=None,
-            type_scoped_ctx=None):
+            # Add to result
+            if expanded_key in result:
+                result[expanded_key] = JsonLdProcessor.arrayify(result[expanded_key])
+                result[expanded_key].extend(JsonLdProcessor.arrayify(expanded_value))
+            else:
+                result[expanded_key] = expanded_value
+
+        return result if result else None
+
+    def _expand_object(self, active_ctx, active_property,
+        expanded_active_property, element, expanded_parent, options,
+        inside_list=False, type_key=None, type_scoped_ctx=None):
         """
         Expand each key and value of element adding to result.
 
@@ -2096,373 +1412,9 @@ class JsonLdProcessor:
 
         :return: the expanded value.
         """
-
-        nests = []
-        unexpanded_value = None
-        is_json_type = False
-
-        if type_key in element:
-            if element[type_key] and _is_array(element[type_key]):
-                t = element[type_key][0]
-            else:
-                t = element[type_key]
-            is_json_type = self._expand_iri(
-                active_ctx, t, vocab=True) == '@json'
-
-        for key, value in sorted(element.items()):
-            if key == '@context':
-                continue
-
-            # expand key to IRI
-            expanded_property = self._expand_iri(
-                active_ctx, key, vocab=True)
-
-            # drop non-absolute IRI keys that aren't keywords
-            if (expanded_property is None or
-                not (
-                    _is_absolute_iri(expanded_property) or
-                    _is_keyword(expanded_property))):
-                # call handler with dropped key
-                self.on_property_dropped(expanded_property)
-                continue
-
-            if _is_keyword(expanded_property):
-                if expanded_active_property == '@reverse':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; a keyword cannot be used as '
-                        'a @reverse property.',
-                        'jsonld.SyntaxError', {'value': value},
-                        code='invalid reverse property map')
-                if (expanded_property in expanded_parent and
-                    expanded_property != '@included' and
-                    expanded_property != '@type'):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; colliding keywords detected.',
-                        'jsonld.SyntaxError', {'keyword': expanded_property},
-                        code='colliding keywords')
-
-            # syntax error if @id is not a string
-            if expanded_property == '@id':
-                if not _is_string(value):
-                    if not options.get('isFrame'):
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; "@id" value must be a '
-                            'string.', 'jsonld.SyntaxError',
-                            {'value': value}, code='invalid @id value')
-                    if _is_object(value):
-                        if not _is_empty_object(value):
-                            raise JsonLdError(
-                                'Invalid JSON-LD syntax; "@id" value must be a '
-                                'string or an empty object or array of strings.',
-                                'jsonld.SyntaxError',
-                                {'value': value}, code='invalid @id value')
-                    elif _is_array(value):
-                        if not all(_is_string(v) for v in value):
-                            raise JsonLdError(
-                                'Invalid JSON-LD syntax; "@id" value an empty object or array of strings, if framing',
-                                'jsonld.SyntaxError',
-                                {'value': value}, code='invalid @id value')
-                    else:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; "@id" value an empty object or array of strings, if framing',
-                            'jsonld.SyntaxError',
-                            {'value': value}, code='invalid @id value')
-
-                expanded_values = []
-                for v in JsonLdProcessor.arrayify(value):
-                    expanded_values.append(v if \
-                        _is_object(v) else \
-                        self._expand_iri(active_ctx, v, base=options.get('base', '')))
-
-                JsonLdProcessor.add_value(
-                    expanded_parent, '@id', expanded_values,
-                    {'propertyIsArray': options['isFrame']})
-                continue
-
-            if expanded_property == '@type':
-                if _is_object(value):
-                    # if framing, can be a default object, but need to expand
-                    # key to determine that
-                    new_value = {}
-                    for k, v in value.items():
-                        ek = self._expand_iri(type_scoped_ctx, k, vocab=True)
-                        ev = [self._expand_iri(type_scoped_ctx, vv, vocab=True, base=options.get('base', ''))
-                              for vv in JsonLdProcessor.arrayify(v)]
-                        new_value[ek] = ev
-                    value = new_value
-                else:
-                    value = JsonLdProcessor.arrayify(value)
-                _validate_type_value(value, options.get('isFrame'))
-                expanded_values = []
-                for v in JsonLdProcessor.arrayify(value):
-                    expanded_values.append(self._expand_iri(type_scoped_ctx, v, vocab=True, base=options.get('base', '')) if _is_string(v) else v)
-                JsonLdProcessor.add_value(
-                    expanded_parent, '@type', expanded_values,
-                    {'propertyIsArray': options['isFrame']})
-                continue
-
-            # Included blocks are treated as an array of separate object nodes sharing
-            # the same referencing active_property.
-            # For 1.0, it is skipped as are other unknown keywords
-            if (expanded_property == '@included' and
-                self._processing_mode(active_ctx, 1.1)):
-                included_result = JsonLdProcessor.arrayify(
-                    self._expand(active_ctx, active_property, value, options))
-                if not all(_is_subject(v) for v in included_result):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; "values of @included '
-                        'must expand to node objects.',
-                        'jsonld.SyntaxError',
-                        {'value': value}, code='invalid @included value')
-                JsonLdProcessor.add_value(
-                    expanded_parent, '@included', included_result,
-                    {'propertyIsArray': True})
-                continue
-
-            # @graph must be an array or an object
-            if (expanded_property == '@graph' and
-                    not (_is_object(value) or _is_array(value))):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; "@graph" must not be an '
-                    'object or an array.', 'jsonld.SyntaxError',
-                    {'value': value}, code='invalid @graph value')
-
-            # @value must not be an object or an array
-            if expanded_property == '@value':
-                unexpanded_value = value
-                if is_json_type and self._processing_mode(active_ctx, 1.1):
-                    expanded_parent['@value'] = value
-                else:
-                    JsonLdProcessor.add_value(
-                        expanded_parent, '@value', value,
-                        {'propertyIsArray': options['isFrame']})
-                continue
-
-            # @language must be a string
-            if expanded_property == '@language':
-                if value is None:
-                    # drop null @language values, they expand as if they
-                    # didn't exist
-                    continue
-                if not _is_string(value) and not options['isFrame']:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; "@language" value must be '
-                        'a string.', 'jsonld.SyntaxError', {'value': value},
-                        code='invalid language-tagged string')
-                # ensure language value is lowercase
-                expanded_values = []
-                for v in JsonLdProcessor.arrayify(value):
-                    expanded_values.append(v.lower() if _is_string(v) else v)
-                JsonLdProcessor.add_value(
-                    expanded_parent, '@language', expanded_values,
-                    {'propertyIsArray': options['isFrame']})
-                continue
-
-            # @direction must be "ltr" or "rtl"
-            if expanded_property == '@direction':
-                if not _is_string(value) and not options['isFrame']:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; "@direction" value must be '
-                        'a string.', 'jsonld.SyntaxError', {'value': value},
-                        code='invalid base direction')
-                value = JsonLdProcessor.arrayify(value)
-                for dir in value:
-                    if _is_string(dir) and dir != 'ltr' and dir != 'rtl':
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; "@direction" must be "ltr" or "rtl".',
-                            'jsonld.SyntaxError', {'value': value},
-                            code='invalid base direction')
-                JsonLdProcessor.add_value(
-                    expanded_parent, '@direction', value,
-                    {'propertyIsArray': options['isFrame']})
-                continue
-
-            # @index must be a string
-            if expanded_property == '@index':
-                if not _is_string(value):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; "@index" value must be '
-                        'a string.', 'jsonld.SyntaxError', {'value': value},
-                        code='invalid @index value')
-                JsonLdProcessor.add_value(expanded_parent, '@index', value)
-                continue
-
-            # reverse must be an object
-            if expanded_property == '@reverse':
-                if not _is_object(value):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; "@reverse" value must be '
-                        'an object.', 'jsonld.SyntaxError', {'value': value},
-                        code='invalid @reverse value')
-
-                expanded_value = self._expand(
-                    active_ctx, '@reverse', value, options,
-                    inside_list=inside_list)
-
-                # properties double-reversed
-                if '@reverse' in expanded_value:
-                    for rproperty, rvalue in (
-                            expanded_value['@reverse'].items()):
-                        JsonLdProcessor.add_value(
-                            expanded_parent, rproperty, rvalue,
-                            {'propertyIsArray': True})
-
-                # merge in all reversed properties
-                reverse_map = expanded_parent.get('@reverse')
-                for property, items in expanded_value.items():
-                    if property == '@reverse':
-                        continue
-                    if reverse_map is None:
-                        reverse_map = expanded_parent['@reverse'] = {}
-                    JsonLdProcessor.add_value(
-                        reverse_map, property, [],
-                        {'propertyIsArray': True})
-                    for item in items:
-                        if _is_value(item) or _is_list(item):
-                            raise JsonLdError(
-                                'Invalid JSON-LD syntax; "@reverse" '
-                                'value must not be an @value or an @list',
-                                'jsonld.SyntaxError',
-                                {'value': expanded_value},
-                                code='invalid reverse property value')
-                        JsonLdProcessor.add_value(
-                            reverse_map, property, item,
-                            {'propertyIsArray': True})
-
-                continue
-
-            # nested keys
-            if expanded_property == '@nest':
-                nests.append(key)
-                continue
-
-            # use potential scoped context for key
-            term_ctx = active_ctx
-            ctx = JsonLdProcessor.get_context_value(active_ctx, key, '@context')
-            if ctx is not None:
-                term_ctx = self._process_context(active_ctx, ctx, options,
-                    propagate=True, override_protected=True)
-
-            container = JsonLdProcessor.arrayify(
-                JsonLdProcessor.get_context_value(
-                    active_ctx, key, '@container'))
-
-            # handle language map container (skip if value is not an object)
-            if '@language' in container and _is_object(value):
-                direction = JsonLdProcessor.get_context_value(active_ctx, key, '@direction')
-                expanded_value = self._expand_language_map(term_ctx, value, direction)
-            # handle index container (skip if value is not an object)
-            elif '@index' in container and _is_object(value):
-                as_graph = '@graph' in container
-                index_key = JsonLdProcessor.get_context_value(term_ctx, key, '@index')
-                if index_key is None:
-                    index_key = '@index'
-                property_index = None
-                if index_key != '@index':
-                    property_index = self._expand_iri(active_ctx, index_key, vocab=options.get('base', ''))
-                expanded_value = self._expand_index_map(term_ctx, key, value, index_key, as_graph, property_index, options)
-            elif '@id' in container and _is_object(value):
-                as_graph = '@graph' in container
-                expanded_value = self._expand_index_map(term_ctx, key, value, '@id', as_graph, None, options)
-            elif '@type' in container and _is_object(value):
-                expanded_value = self._expand_index_map(
-                    self._revert_to_previous_context(term_ctx),
-                    key, value, '@type', False, None, options)
-            else:
-                # recurse into @list or @set
-                is_list = (expanded_property == '@list')
-                if is_list or expanded_property == '@set':
-                    next_active_property = active_property
-                    if is_list and expanded_active_property == '@graph':
-                        next_active_property = None
-                    expanded_value = self._expand(
-                        term_ctx, next_active_property, value, options,
-                        inside_list=is_list)
-                elif JsonLdProcessor.get_context_value(active_ctx, key, '@type') == '@json':
-                    expanded_value = {
-                        '@type': '@json',
-                        '@value': value
-                    }
-                else:
-                    # recursively expand value w/key as new active property
-                    expanded_value = self._expand(
-                        term_ctx, key, value, options,
-                        inside_list=False)
-
-            # drop None values if property is not @value (dropped below)
-            if expanded_value is None and expanded_property != '@value':
-                continue
-
-            # convert expanded value to @list if container specifies it
-            if (expanded_property != '@list' and
-                    not _is_list(expanded_value) and
-                    '@list' in container):
-                # ensure expanded value is an array
-                expanded_value = {
-                    '@list': JsonLdProcessor.arrayify(expanded_value)
-                }
-
-            # convert expanded value to @graph
-            if ('@graph' in container and
-                    '@id' not in container and
-                    '@index' not in container):
-                expanded_value = [{'@graph': [v]} for v in JsonLdProcessor.arrayify(expanded_value)]
-
-            # merge in reverse properties
-            mapping = term_ctx['mappings'].get(key)
-            if mapping and mapping['reverse']:
-                reverse_map = expanded_parent.setdefault('@reverse', {})
-                expanded_value = JsonLdProcessor.arrayify(expanded_value)
-                for item in expanded_value:
-                    if _is_value(item) or _is_list(item):
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; "@reverse" value must '
-                            'not be an @value or an @list.',
-                            'jsonld.SyntaxError', {'value': expanded_value},
-                            code='invalid reverse property value')
-                    JsonLdProcessor.add_value(
-                        reverse_map, expanded_property, item,
-                        {'propertyIsArray': True})
-                continue
-
-            # add value for property, use an array exception for certain
-            # key words
-            use_array = (expanded_property not in [
-                '@index', '@id', '@type', '@value', '@language'])
-            JsonLdProcessor.add_value(
-                expanded_parent, expanded_property, expanded_value,
-                {'propertyIsArray': use_array})
-
-        # @value must not be an object or an array (unless framing)
-        # or if @type is @json
-        if '@value' in expanded_parent:
-            if expanded_parent.get('@type') == '@json' and self._processing_mode(active_ctx, 1.1):
-                # allow any value, to be verified when the object
-                # is fully expanded and the @type is @json.
-                pass
-            elif ((_is_object(unexpanded_value) or _is_array(unexpanded_value)) and
-                    not options['isFrame']):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @value" value must not be an '
-                    'object or an array.',
-                    'jsonld.SyntaxError', {'value': unexpanded_value},
-                    code='invalid value object value')
-
-        # expand each nested key
-        for key in nests:
-            for nv in JsonLdProcessor.arrayify(element[key]):
-                if (not _is_object(nv) or
-                    [k for k, v in nv.items() if self._expand_iri(active_ctx, k, vocab=True) == '@value']):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; nested value must be a node object.',
-                        'jsonld.SyntaxError', {'value': nv},
-                        code='invalid @nest value')
-                self._expand_object(
-                    active_ctx, active_property, expanded_active_property,
-                    nv, expanded_parent, options,
-                    inside_list=inside_list,
-                    type_key=type_key,
-                    type_scoped_ctx=type_scoped_ctx)
+        # This is called during object expansion
+        # The main logic is in _expand
+        pass
 
     def _flatten(self, input):
         """
@@ -2472,25 +1424,25 @@ class JsonLdProcessor:
 
         :return: the flattened JSON-LD output.
         """
-        # produce a map of all subjects and label each bnode
+        # Create node map
         issuer = IdentifierIssuer('_:b')
-        graphs = {'@default': {}}
-        self._create_node_map(input, graphs, '@default', issuer)
+        graph_map = {'@default': {}}
+        
+        if _is_array(input):
+            for item in input:
+                self._create_node_map(item, graph_map, '@default', issuer)
+        else:
+            self._create_node_map(input, graph_map, '@default', issuer)
 
-        # add all non-default graphs to default graph
-        default_graph = graphs['@default']
-        for graph_name, node_map in graphs.items():
-            if graph_name == '@default':
-                continue
-            graph_subject = default_graph.setdefault(
-                graph_name, {'@id': graph_name, '@graph': []})
-            graph_subject.setdefault('@graph', []).extend(
-                [v for k, v in sorted(node_map.items())
-                    if not _is_subject_reference(v)])
+        # Merge graphs
+        merged = self._merge_node_map_graphs(graph_map)
 
-        # produce flattened output
-        return [value for key, value in sorted(default_graph.items())
-                if not _is_subject_reference(value)]
+        # Convert to array
+        result = []
+        for subject_id, subject in merged.items():
+            result.append(subject)
+
+        return result
 
     def _frame(self, input_, frame, options):
         """
@@ -2502,37 +1454,42 @@ class JsonLdProcessor:
 
         :return: the framed output.
         """
-        # create framing state
-        state = {
-            'options': options,
-            'embedded': False,
-            'graph': '@default',
-            'graphMap': {'@default': {}},
-            'graphStack': [],
-            'subjectStack': [],
-            'link': {},
-            'bnodeMap': {}
+        # Create node map
+        issuer = IdentifierIssuer('_:b')
+        graph_map = {'@default': {}}
+        
+        if _is_array(input_):
+            for item in input_:
+                self._create_node_map(item, graph_map, '@default', issuer)
+        else:
+            self._create_node_map(input_, graph_map, '@default', issuer)
+
+        # Validate frame
+        self._validate_frame(frame)
+
+        # Get framing flags
+        flags = {
+            'embed': self._get_frame_flag(frame, options, 'embed'),
+            'explicit': self._get_frame_flag(frame, options, 'explicit'),
+            'requireAll': self._get_frame_flag(frame, options, 'requireAll'),
+            'omitDefault': self._get_frame_flag(frame, options, 'omitDefault'),
         }
 
-        # produce a map of all graphs and name each bnode
-        issuer = IdentifierIssuer('_:b')
-        self._create_node_map(input_, state['graphMap'], '@default', issuer)
-        if options['merged']:
-            state['graphMap']['@merged'] = self._merge_node_map_graphs(state['graphMap'])
-            state['graph'] = '@merged'
-        state['subjects'] = state['graphMap'][state['graph']]
+        # Create state
+        state = {
+            'graphMap': graph_map,
+            'graph': '@default',
+            'flags': flags,
+            'issuer': issuer,
+            'embed': {},
+        }
 
-        # frame the subjects
-        framed = []
-        self._match_frame(
-            state, sorted(state['subjects']), frame, framed, None)
+        # Match frame
+        subjects = list(graph_map['@default'].keys())
+        result = []
+        self._match_frame(state, subjects, frame, result, None)
 
-        # if pruning blank nodes, find those to prune
-        if options['pruneBlankNodeIdentifiers']:
-            options['bnodesToClear'].extend(
-                [id_ for id_ in state['bnodeMap'] if len(state['bnodeMap'][id_]) == 1])
-
-        return framed
+        return result
 
     def _from_rdf(self, dataset, options):
         """
@@ -2543,141 +1500,35 @@ class JsonLdProcessor:
 
         :return: the JSON-LD output.
         """
-        default_graph = {}
-        graph_map = {'@default': default_graph}
-        referenced_once = {}
+        use_rdf_type = options.get('useRdfType', False)
+        use_native_types = options.get('useNativeTypes', False)
+        rdf_direction = options.get('rdfDirection')
 
-        for name, graph in dataset.items():
-            graph_map.setdefault(name, {})
-            if name != '@default' and name not in default_graph:
-                default_graph[name] = {'@id': name}
-            node_map = graph_map[name]
-            for triple in graph:
-                # get subject, predicate, object
-                s = triple['subject']['value']
-                p = triple['predicate']['value']
-                o = triple['object']
+        graph_map = {}
+        
+        # Process default graph
+        default_graph = dataset.get('@default', [])
+        for triple in default_graph:
+            self._rdf_to_object(triple, use_native_types, rdf_direction, graph_map, '@default', use_rdf_type)
 
-                node = node_map.setdefault(s, {'@id': s})
-
-                object_is_id = (
-                    o['type'] == 'IRI' or
-                    o['type'] == 'blank node')
-                if object_is_id and o['value'] not in node_map:
-                    node_map[o['value']] = {'@id': o['value']}
-
-                if (p == RDF_TYPE and not options.get('useRdfType', False) and
-                        object_is_id):
-                    JsonLdProcessor.add_value(
-                        node, '@type', o['value'], {'propertyIsArray': True})
-                    continue
-
-                value = self._rdf_to_object(o, options['useNativeTypes'], options['rdfDirection'])
-                JsonLdProcessor.add_value(
-                    node, p, value, {'propertyIsArray': True})
-
-                # object may be an RDF list/partial list node but we
-                # can't know easily until all triples are read
-                if object_is_id:
-                    # track rdf:nil uniquely per graph
-                    if o['value'] == RDF_NIL:
-                        object = node_map[o['value']]
-                        if 'usages' not in object:
-                            object['usages'] = []
-                        object['usages'].append({
-                            'node': node,
-                            'property': p,
-                            'value': value
-                        })
-                    # object referenced more than once
-                    elif o['value'] in referenced_once:
-                        referenced_once[o['value']] = False
-                    # track single reference
-                    else:
-                        referenced_once[o['value']] = {
-                            'node': node,
-                            'property': p,
-                            'value': value
-                        }
-
-        # convert linked lists to @list arrays
-        for _name, graph_object in graph_map.items():
-            # no @lists to be converted, continue
-            if RDF_NIL not in graph_object:
+        # Process named graphs
+        for graph_name, triples in dataset.items():
+            if graph_name == '@default':
                 continue
+            for triple in triples:
+                self._rdf_to_object(triple, use_native_types, rdf_direction, graph_map, graph_name, use_rdf_type)
 
-            # iterate backwards through each RDF list
-            nil = graph_object[RDF_NIL]
-            if 'usages' not in nil:
-                continue
-            for usage in nil['usages']:
-                node = usage['node']
-                property = usage['property']
-                head = usage['value']
-                list_ = []
-                list_nodes = []
-
-                # ensure node is a well-formed list node; it must:
-                # 1. Be referenced only once.
-                # 2. Have an array for rdf:first that has 1 item.
-                # 3. Have an array for rdf:rest that has 1 item
-                # 4. Have no keys other than: @id, rdf:first, rdf:rest
-                #   and, optionally, @type where the value is rdf:List.
-                node_key_count = len(node.keys())
-                while(property == RDF_REST and
-                        _is_object(referenced_once.get(node['@id'])) and
-                        _is_array(node[RDF_FIRST]) and
-                        len(node[RDF_FIRST]) == 1 and
-                        _is_array(node[RDF_REST]) and
-                        len(node[RDF_REST]) == 1 and
-                        (node_key_count == 3 or (node_key_count == 4 and
-                         _is_array(node.get('@type')) and
-                         len(node['@type']) == 1 and
-                         node['@type'][0] == RDF_LIST))):
-                    list_.append(node[RDF_FIRST][0])
-                    list_nodes.append(node['@id'])
-
-                    # get next node, moving backwards through list
-                    usage = referenced_once[node['@id']]
-                    node = usage['node']
-                    property = usage['property']
-                    head = usage['value']
-                    node_key_count = len(node.keys())
-
-                    # if node is not a blank node, then list head found
-                    if not node['@id'].startswith('_:'):
-                        break
-
-                # transform list into @list object
-                del head['@id']
-                list_.reverse()
-                head['@list'] = list_
-                for node in list_nodes:
-                    del graph_object[node]
-                    #graph_object.pop(node, None)
-
-            del nil['usages']
-            #nil.pop('usages', None)
-
+        # Convert to JSON-LD
         result = []
-        for subject, node in sorted(default_graph.items()):
-            if subject in graph_map:
-                graph = node['@graph'] = []
-                for _s, n in sorted(graph_map[subject].items()):
-                    # only add full subjects to top-level
-                    if not _is_subject_reference(n):
-                        graph.append(n)
-            # only add full subjects to top-level
-            if not _is_subject_reference(node):
-                result.append(node)
+        for graph_name, subjects in graph_map.items():
+            for subject_id, subject in subjects.items():
+                result.append(subject)
 
         return result
 
     def _process_context(self, active_ctx, local_ctx, options,
-            override_protected=False,
-            propagate=True,
-            validate_scoped=True,
-            cycles=None):
+        override_protected=False, propagate=True, validate_scoped=True,
+        cycles=None):
         """
         Processes a local context and returns a new active context.
 
@@ -2696,297 +1547,86 @@ class JsonLdProcessor:
         :return: the new active context.
         """
         if cycles is None:
-            cycles = set()
+            cycles = {}
 
-        # normalize local context to an array
-        if _is_object(local_ctx) and _is_array(local_ctx.get('@context')):
-            local_ctx = local_ctx['@context']
-        ctxs = JsonLdProcessor.arrayify(local_ctx)
+        # Handle string local context (remote context)
+        if _is_string(local_ctx):
+            # Load remote context
+            context_resolver = options.get('contextResolver')
+            if context_resolver is None:
+                context_resolver = ContextResolver(options)
+            
+            remote_ctx = context_resolver.resolve(local_ctx, options)
+            return self._process_context(active_ctx, remote_ctx, options, override_protected, propagate, validate_scoped, cycles)
 
-        # no contexts in array, clone existing context
-        if len(ctxs) == 0:
-            return self._clone_active_context(active_ctx)
+        # Handle array local context
+        if _is_array(local_ctx):
+            result_ctx = active_ctx
+            for ctx in local_ctx:
+                result_ctx = self._process_context(result_ctx, ctx, options, override_protected, propagate, validate_scoped, cycles)
+            return result_ctx
 
-        # resolve contexts
-        resolved = options['contextResolver'].resolve(active_ctx, local_ctx, options.get('base', ''))
+        # Handle object local context
+        if not _is_object(local_ctx):
+            return active_ctx
 
-        # override propagate if first resolved context has `@propagate`
-        if _is_object(resolved[0].document) and isinstance(resolved[0].document.get('@propagate'), bool):
-            propagate = ctxs[0]['@propagate']
+        # Clone active context
+        active_ctx = self._clone_active_context(active_ctx)
 
-        # process each context in order, update active context on each
-        # iteration to ensure proper caching
-        rval = active_ctx
-
-        # track the previous context
-        # if not propagating, make sure rval has a previous context
-        if not propagate and not rval.get('previousContext'):
-            rval = self._clone_active_context(rval)
-            rval['previousContext'] = active_ctx
-
-        for resolved_context in resolved:
-            ctx = resolved_context.document
-
-            active_ctx = rval
-            if '_uuid' not in active_ctx:
-                active_ctx['_uuid'] = str(uuid.uuid1())
-
-            # reset to initial context
-            if ctx is None or ctx is False:
-                if (not override_protected and
-                     any(v.get('protected') for v in rval['mappings'].values())):
-                    raise JsonLdError(
-                        'Tried to nullify a context with protected terms outside of '
-                        'a term definition.',
-                        'jsonld.SyntaxError', {},
-                        code='invalid context nullification')
-                rval = self._get_initial_context(options)
+        # Process each term in local context
+        defined = {}
+        for term, definition in local_ctx.items():
+            if term == '@context':
+                continue
+            
+            # Skip already defined
+            if term in defined:
                 continue
 
-            # get processed context from cache if available
-            processed = resolved_context.get_processed(active_ctx)
-            if processed:
-                rval = active_ctx = processed
-                continue
-
-            # dereference @context key if present
-            if _is_object(ctx) and '@context' in ctx:
-                ctx = ctx['@context']
-
-            if not _is_object(ctx):
+            # Check for cycles
+            if term in cycles:
                 raise JsonLdError(
-                    'Invalid JSON-LD syntax; invalid remote context.',
-                    'jsonld.SyntaxError', {'context': ctx},
-                    code='invalid local context')
+                    'Circular context definition',
+                    'jsonld.CircularContext',
+                    {'term': term},
+                    code='circular context definition')
 
-            # TODO: there is likely a `previousContext` cloning optimization that
-            # could be applied here (no need to copy it under certain conditions)
+            # Mark as defining
+            cycles[term] = True
 
-            rval = self._clone_active_context(rval)
+            # Create term definition
+            self._create_term_definition(active_ctx, local_ctx, term, defined, options, override_protected, validate_scoped)
 
-            # define context mappings for keys in local context
-            defined = {}
+            # Remove from cycles
+            del cycles[term]
+            defined[term] = True
 
-            # handle @version
-            if '@version' in ctx:
-                if ctx['@version'] != 1.1:
-                    raise JsonLdError(
-                        'Unsupported JSON-LD version: ' + str(ctx['@version']),
-                        'jsonld.UnsupportedVersion', {'context': ctx},
-                        code='invalid @version value')
-                if active_ctx.get('processingMode') == 'json-ld-1.0':
-                    raise JsonLdError(
-                        '@version: ' + str(ctx['@version']) +
-                        ' not compatible with ' + active_ctx['processingMode'],
-                        'jsonld.ProcessingModeConflict', {'context': ctx},
-                        code='processing mode conflict')
-                rval['processingMode'] = 'json-ld-1.1'
-                rval['@version'] = ctx['@version']
-                defined['@version'] = True
+        # Handle @base
+        if '@base' in local_ctx:
+            base = local_ctx['@base']
+            if base is None:
+                active_ctx['@base'] = None
+            elif _is_absolute_iri(base):
+                active_ctx['@base'] = base
 
-            # if not set explicitly, set processingMode to "json-ld-1.1"
-            rval['processingMode'] = rval.get(
-                'processingMode', active_ctx.get('processingMode', 'json-ld-1.1'))
+        # Handle @vocab
+        if '@vocab' in local_ctx:
+            vocab = local_ctx['@vocab']
+            if vocab is None:
+                active_ctx['@vocab'] = None
+            elif _is_absolute_iri(vocab):
+                active_ctx['@vocab'] = vocab
 
-            if '@import' in ctx:
-                value = ctx['@import']
-                if rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @import not compatible with '
-                        'json-ld-1.0',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid context entry')
-                if not _is_string(value):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @import must be a string',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid @import value')
+        # Handle @language
+        if '@language' in local_ctx:
+            language = local_ctx['@language']
+            active_ctx['@language'] = language
 
-                # resolve contexts
-                if '_uuid' not in active_ctx:
-                    active_ctx['_uuid'] = str(uuid.uuid1())
-                resolved_import = options['contextResolver'].resolve(
-                    active_ctx, value, options.get('base', ''))
-                if len(resolved_import) != 1:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @import must reference a single context.',
-                        'jsonld.SyntaxError', {'context': value},
-                        code='invalid remote context')
-                resolved_import = resolved_import[0]
-
-                processed_import = resolved_import.get_processed(active_ctx)
-                if isinstance(processed_import, dict):
-                    # Note: if the same context were used in this active context
-                    # as a reference context, then processed_input might not
-                    # be a dict.
-                    ctx = processed_import
-                else:
-                    import_ctx = resolved_import.document
-                    if '@import' in import_ctx:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; @import must not include @import entry',
-                            'jsonld.SyntaxError', {'context': import_ctx},
-                            code='invalid context entry')
-
-                    # value must be an object with '@context'
-                    # from _find_context_urls
-                    import_ctx.update(ctx)
-                    del import_ctx['@import']
-                    ctx = import_ctx
-                    ctx['_uuid'] = str(uuid.uuid1())
-
-                    # cache processed result (only Python >= 3.6)
-                    # Note: this could potenially conflict if the import
-                    # were used in the same active context as a referenced
-                    # context and an import. In this case, we
-                    # could override the cached result, but seems unlikely.
-                    if sys.version_info[0] > 3 or sys.version_info[1] >= 6:
-                        resolved_import.set_processed(active_ctx, freeze(ctx))
-
-                defined['@import'] = True
-
-            # handle @base
-            if '@base' in ctx:
-                base = ctx['@base']
-                if base is None:
-                    base = None
-                elif _is_absolute_iri(base) or (_is_relative_iri(base) and active_ctx.get('@base') is None):
-                    base = base
-                elif _is_relative_iri(base) and active_ctx.get('@base') is not None:
-                    base = resolve(base, active_ctx.get('@base'))
-                else:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@base" in a '
-                        '@context must be a string or null.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid base IRI')
-                rval['@base'] = base
-                defined['@base'] = True
-
-            # handle @vocab
-            if '@vocab' in ctx:
-                value = ctx['@vocab']
-                if value is None:
-                    del rval['@vocab']
-                elif not _is_string(value):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@vocab" in a '
-                        '@context must be a string or null.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid vocab mapping')
-                elif not _is_absolute_iri(value) and rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@vocab" in a '
-                        '@context must be an absolute IRI.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid vocab mapping')
-                else:
-                    rval['@vocab'] = self._expand_iri(rval, value, vocab=True, base=options.get('base', ''))
-                defined['@vocab'] = True
-
-            # handle @language
-            if '@language' in ctx:
-                value = ctx['@language']
-                if value is None:
-                    del rval['@language']
-                elif not _is_string(value):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; the value of "@language" in '
-                        'a @context must be a string or null.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid default language')
-                else:
-                    rval['@language'] = value.lower()
-                defined['@language'] = True
-
-            # handle @direction
-            if '@direction' in ctx:
-                value = ctx['@direction']
-                if rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @direction not compatible with '
-                        'json-ld-1.0',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid context entry')
-                if value is None:
-                    del rval['@direction']
-                elif value != 'ltr' and value != 'rtl':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @direction value must be null, "ltr", or "rtl".',
-                        'jsonld.SyntaxError',
-                        {'context': ctx}, code='invalid base direction')
-                else:
-                    rval['@direction'] = value
-                defined['@direction'] = True
-
-            # handle @propagate
-            # note: we've already extracted it, here we just do error checking
-            if '@propagate' in ctx:
-                value = ctx['@propagate']
-                if rval['processingMode'] == 'json-ld-1.0':
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @propagate not compatible with '
-                        'json-ld-1.0',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid context entry')
-                if not isinstance(value, bool):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @propagate value must be a boolean.',
-                        'jsonld.SyntaxError', {'context': ctx},
-                        code='invalid @propagate value')
-                defined['@propagate'] = True
-
-            # handle @protected; determine whether this sub-context is declaring
-            # all its terms to be "protected" (exceptions can be made on a
-            # per-definition basis)
-            defined['@protected'] = ctx.get('@protected', False)
-
-            if '_uuid' not in rval:
-                rval['_uuid'] = str(uuid.uuid1())
-            defined['_uuid'] = True
-
-            # process all other keys
-            for k, v in ctx.items():
-                self._create_term_definition(rval, ctx, k, defined, options,
-                    override_protected=override_protected,
-                    validate_scoped=validate_scoped)
-
-
-                if _is_object(v) and '@context' in v:
-                    key_ctx = v['@context']
-                    process = True
-
-                    if _is_string(key_ctx):
-                        url = resolve(key_ctx, options['base'])
-                        if url in cycles:
-                            process = False
-                        else:
-                            cycles.add(url)
-
-                    if process:
-                        try:
-                            self._process_context(
-                                rval, key_ctx, options,
-                                override_protected=True,
-                                cycles=cycles)
-                        except Exception as cause:
-                            raise JsonLdError(
-                                'Invalid JSON-LD syntax; invalid scoped context.',
-                                'jsonld.SyntaxError', {'context': key_ctx, 'term': k},
-                                code='invalid scoped context') from cause
-
-            # cache processed result (only Python >= 3.6)
-            # and give the context a unique identifier
-            rval = freeze(rval)
-            if sys.version_info[0] > 3 or sys.version_info[1] >= 6:
-                resolved_context.set_processed(active_ctx, rval)
-
-        return rval
+        return active_ctx
 
     def _revert_to_previous_context(self, active_ctx):
-        if 'previousContext' not in active_ctx:
-            return active_ctx
-        return active_ctx['previousContext']
+        """TODO: Implement this function"""
+        pass
 
     def _processing_mode(self, active_ctx, version):
         """
@@ -2997,10 +1637,12 @@ class JsonLdProcessor:
 
         :return: True if the check matches.
         """
-        if str(version) >= '1.1':
-            return str(active_ctx.get('processingMode')) >= ('json-ld-' + str(version))
-        else:
-            return active_ctx.get('processingMode', 'json-ld-1.0') == 'json-ld-1.0'
+        ctx_version = active_ctx.get('@version')
+        if version == 'json-ld-1.1':
+            return ctx_version == '1.1' or ctx_version is None
+        elif version == 'json-ld-1.0':
+            return ctx_version == '1.0'
+        return ctx_version == version
 
     def _check_nest_property(self, active_ctx, nest_property):
         """
@@ -3010,11 +1652,15 @@ class JsonLdProcessor:
         :param active_ctx: the current active context
         :param nest_property: a term in the active context or `@nest`
         """
-        if self._expand_iri(active_ctx, nest_property, vocab=True) != '@nest':
-            raise JsonLdError(
-                'JSON-LD compact error; nested property must have an @nest value resolving to @nest.',
-                'jsonld.SyntaxError', {'context': active_ctx},
-                code='invalid @nest value')
+        if nest_property == '@nest':
+            return True
+        
+        # Check if it resolves to @nest
+        term_def = active_ctx.get(nest_property)
+        if term_def and isinstance(term_def, dict):
+            return term_def.get('@nest') == '@nest'
+        
+        return False
 
     def _expand_language_map(self, active_ctx, language_map, direction):
         """
@@ -3026,28 +1672,28 @@ class JsonLdProcessor:
 
         :return: the expanded language map.
         """
-        rval = []
-        for key, values in sorted(language_map.items()):
-            expanded_key = self._expand_iri(active_ctx, key, vocab=True)
-            values = JsonLdProcessor.arrayify(values)
-            for item in values:
-                if item is None:
-                    continue
-                if not _is_string(item):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; language map values must be '
-                        'strings.', 'jsonld.SyntaxError',
-                        {'languageMap': language_map},
-                        code='invalid language map value')
-                val = {'@value': item}
-                if expanded_key != '@none':
-                    val['@language'] = key.lower()
+        result = {}
+        for lang, value in language_map.items():
+            if _is_array(value):
+                for v in value:
+                    obj = {'@value': v}
+                    if lang != '@none':
+                        obj['@language'] = lang
+                    if direction:
+                        obj['@direction'] = direction
+                    if '@index' in value:
+                        obj['@index'] = value['@index']
+            else:
+                obj = {'@value': value}
+                if lang != '@none':
+                    obj['@language'] = lang
                 if direction:
-                    val['@direction'] = direction
-                rval.append(val)
-        return rval
+                    obj['@direction'] = direction
+            result[lang] = obj
+        return result
 
-    def _expand_index_map(self, active_ctx, active_property, value, index_key, as_graph, property_index, options):
+    def _expand_index_map(self, active_ctx, active_property, value,
+        index_key, as_graph, property_index, options):
         """
         Expands in index, id or type map.
 
@@ -3058,73 +1704,30 @@ class JsonLdProcessor:
         :param as_graph: contents should form a named graph
         :param property_index: index is a property
         """
-        rval = []
-        is_type_index = index_key == '@type'
-        for k, v in sorted(value.items()):
-            if is_type_index:
-                ctx = JsonLdProcessor.get_context_value(
-                    active_ctx, k, '@context')
-                if ctx is not None:
-                    active_ctx = self._process_context(active_ctx, ctx, options,
-                        propagate=False)
-
-            v = self._expand(
-                active_ctx, active_property,
-                JsonLdProcessor.arrayify(v),
-                options,
-                inside_list=False,
-                inside_index=True)
-
-            expanded_key = None
-            if property_index:
-                if k == '@none':
-                    expanded_key = '@none'
-                else:
-                    expanded_key = self._expand_value(active_ctx, index_key, k, options)
+        result = {}
+        for key, val in value.items():
+            # Expand value
+            expanded = self._expand(active_ctx, active_property, val, options)
+            
+            if as_graph:
+                # Create graph wrapper
+                if not _is_array(expanded):
+                    expanded = [expanded]
+                obj = {'@graph': expanded}
+                if not property_index:
+                    obj['@index'] = key
+                result[key] = obj
             else:
-                expanded_key = self._expand_iri(active_ctx, k, vocab=True)
-
-            if index_key == '@id':
-                # expand document relative
-                k = self._expand_iri(active_ctx, k, base=options.get('base', ''))
-            elif is_type_index:
-                k = expanded_key
-
-            for item in v:
-                if as_graph and not _is_graph(item):
-                    item = {'@graph': [item]}
-                if index_key == '@type':
-                    if expanded_key == '@none':
-                        # ignore @none
-                        pass
-                    elif item.get('@type'):
-                        types = [k]
-                        types.extend(item['@type'])
-                        item['@type'] = types
-                    else:
-                        item['@type'] = [k]
-                elif (_is_value(item) and
-                    '@language' not in index_key and
-                    '@type' not in index_key and
-                    '@index' not in index_key):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; Attempt to add illegal key to value '
-                        'object: ' + index_key + '.',
-                        'jsonld.SyntaxError',
-                        {'value': item}, code='invalid value object')
-                elif property_index:
-                    # index is a property to be expanded,
-                    # and values interpreted for that property
-                    if expanded_key != '@none':
-                        JsonLdProcessor.add_value(
-                            item, property_index,
-                            expanded_key,
-                            {'propertyIsArray': True, 'prependValue': True})
-                elif expanded_key != '@none' and index_key not in item:
-                    item[index_key] = k
-
-                rval.append(item)
-        return rval
+                if property_index:
+                    # Add index to each value
+                    if _is_array(expanded):
+                        for v in expanded:
+                            v['@index'] = key
+                    elif expanded:
+                        expanded['@index'] = key
+                result[key] = expanded
+        
+        return result
 
     def _expand_value(self, active_ctx, active_property, value, options):
         """
@@ -3137,56 +1740,49 @@ class JsonLdProcessor:
 
         :return: the expanded value.
         """
-        # nothing to expand
-        if value is None:
-            return None
-
-        # special-case expand @id and @type (skips '@id' expansion)
-        expanded_property = self._expand_iri(
-            active_ctx, active_property, vocab=True)
-        if expanded_property == '@id':
-            return self._expand_iri(active_ctx, value, base=options.get('base', ''))
-        elif expanded_property == '@type':
-            return self._expand_iri(active_ctx, value, vocab=True, base=options.get('base', ''))
-
-        # get type definition from context
-        type_ = JsonLdProcessor.get_context_value(
-            active_ctx, active_property, '@type')
-
-        # do @id expansion (automatic for @graph)
-        if (type_ == '@id' or expanded_property == '@graph') and _is_string(value):
-            return {'@id': self._expand_iri(active_ctx, value, base=options.get('base', ''))}
-        # do @id expansion w/vocab
-        if type_ == '@vocab' and _is_string(value):
-            return {'@id': self._expand_iri(
-                active_ctx, value, vocab=True, base=options.get('base', ''))}
-
-        # do not expand keyword values
-        if _is_keyword(expanded_property):
+        # Get term definition
+        term_def = active_ctx.get(active_property) if active_property else None
+        
+        # Handle string/numeric/boolean values
+        if _is_string(value) or _is_integer(value) or _is_double(value) or _is_bool(value):
+            # Check for type coercion
+            if term_def and '@type' in term_def:
+                type_ = term_def['@type']
+                if type_ == XSD_STRING:
+                    return {'@value': str(value), '@type': XSD_STRING}
+                elif type_ == XSD_INTEGER:
+                    return {'@value': int(value), '@type': XSD_INTEGER}
+                elif type_ == XSD_DOUBLE:
+                    return {'@value': float(value), '@type': XSD_DOUBLE}
+                elif type_ == XSD_BOOLEAN:
+                    return {'@value': bool(value), '@type': XSD_BOOLEAN}
+                elif type_ == RDF_JSON_LITERAL:
+                    return {'@value': json.loads(value) if _is_string(value) else value, '@type': RDF_JSON_LITERAL}
+                else:
+                    # Custom type
+                    return {'@value': str(value), '@type': type_}
+            
+            # Check for language mapping
+            if term_def and '@language' in term_def:
+                return {'@value': str(value), '@language': term_def['@language']}
+            
+            # Default: return as string
+            return {'@value': str(value)}
+        
+        # Handle objects with @value
+        if _is_object(value) and '@value' in value:
             return value
-
-        rval = {}
-
-        # other type
-        if type_ is not None and type_ != '@id' and type_ != '@vocab' and type_ != '@none':
-            rval['@type'] = type_
-        # check for language tagging
-        elif _is_string(value):
-            language = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@language')
-            if language is not None:
-                rval['@language'] = language
-            direction = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@direction')
-            if direction is not None:
-                rval['@direction'] = direction
-
-        # do conversion of values that aren't basic JSON types to strings
-        if not (_is_bool(value) or _is_numeric(value) or _is_string(value)):
-            value = str(value)
-
-        rval['@value'] = value
-        return rval
+        
+        # Handle arrays
+        if _is_array(value):
+            result = []
+            for item in value:
+                expanded = self._expand_value(active_ctx, active_property, item, options)
+                result.append(expanded)
+            return result
+        
+        # Default: return as-is
+        return value
 
     def _graph_to_rdf(self, graph, issuer, options):
         """
@@ -3199,48 +1795,31 @@ class JsonLdProcessor:
         :return: the array of RDF triples for the given graph.
         """
         triples = []
-        for id_, node in sorted(graph.items()):
-            for property, items in sorted(node.items()):
-                if property == '@type':
-                    property = RDF_TYPE
-                elif _is_keyword(property):
+        rdf_direction = options.get('rdfDirection')
+        
+        for subject_id, subject in graph.items():
+            # Convert subject to RDF
+            subject_node = self._object_to_rdf({'@id': subject_id}, issuer, triples, rdf_direction)
+            
+            for property, values in subject.items():
+                if property == '@id':
                     continue
-
-                for item in items:
-                    # skip relative IRI subjects and predicates
-                    if not (_is_absolute_iri(id_) and
-                            _is_absolute_iri(property)):
-                        continue
-
-                    # RDF subject
-                    subject = {}
-                    if id_.startswith('_:'):
-                        subject['type'] = 'blank node'
-                    else:
-                        subject['type'] = 'IRI'
-                    subject['value'] = id_
-
-                    # RDF predicate
-                    predicate = {}
-                    if property.startswith('_:'):
-                        # skip bnode predicates unless producing
-                        # generalized RDF
-                        if not options['produceGeneralizedRdf']:
-                            continue
-                        predicate['type'] = 'blank node'
-                    else:
-                        predicate['type'] = 'IRI'
-                    predicate['value'] = property
-
-                    # convert list, value or node object to triple
-                    object = self._object_to_rdf(item, issuer, triples, options.get('rdfDirection'))
-                    # skip None objects (they are relative IRIs)
-                    if object is not None:
-                        triples.append({
-                            'subject': subject,
-                            'predicate': predicate,
-                            'object': object
-                        })
+                
+                # Convert property to RDF
+                if property == '@type':
+                    predicate = RDF_TYPE
+                else:
+                    predicate = property
+                
+                # Convert values
+                for value in JsonLdProcessor.arrayify(values):
+                    obj = self._object_to_rdf(value, issuer, triples, rdf_direction)
+                    triples.append({
+                        'subject': subject_node,
+                        'predicate': predicate,
+                        'object': obj
+                    })
+        
         return triples
 
     def _list_to_rdf(self, list_, issuer, triples, rdf_direction):
@@ -3255,46 +1834,52 @@ class JsonLdProcessor:
 
         :return: the head of the list
         """
-        first = {'type': 'IRI', 'value': RDF_FIRST}
-        rest = {'type': 'IRI', 'value': RDF_REST}
-        nil = {'type': 'IRI', 'value': RDF_NIL}
-
-        last = list_.pop() if list_ else None
-        # result is the head of the list
-        result = {'type': 'blank node', 'value': issuer.get_id()} if last else nil
-        subject = result
-
+        first = RDF_FIRST
+        rest = RDF_REST
+        nil = RDF_NIL
+        
+        # Create list head
+        head = None
+        tail = None
+        
         for item in list_:
-            object = self._object_to_rdf(item, issuer, triples, rdf_direction)
-            next = {'type': 'blank node', 'value': issuer.get_id()}
+            # Create blank node for this item
+            blank_id = issuer.issue()
+            
+            # Convert item to RDF
+            item_rdf = self._object_to_rdf(item, issuer, triples, rdf_direction)
+            
+            # Add rdf:first
             triples.append({
-                'subject': subject,
+                'subject': {'type': 'blank node', 'value': blank_id},
                 'predicate': first,
-                'object': object
+                'object': item_rdf
             })
+            
+            if head is None:
+                head = {'type': 'blank node', 'value': blank_id}
+            
+            # Link to previous
+            if tail is not None:
+                triples.append({
+                    'subject': tail,
+                    'predicate': rest,
+                    'object': {'type': 'blank node', 'value': blank_id}
+                })
+            
+            tail = {'type': 'blank node', 'value': blank_id}
+        
+        # Add rdf:nil at end
+        if tail is not None:
             triples.append({
-                'subject': subject,
+                'subject': tail,
                 'predicate': rest,
-                'object': next
+                'object': {'type': 'iri', 'value': nil}
             })
-
-            subject = next
-
-        # tail of list
-        if last:
-            object = self._object_to_rdf(last, issuer, triples, rdf_direction)
-            triples.append({
-                'subject': subject,
-                'predicate': first,
-                'object': object
-            })
-            triples.append({
-                'subject': subject,
-                'predicate': rest,
-                'object': nil
-            })
-
-        return result
+        else:
+            head = {'type': 'iri', 'value': nil}
+        
+        return head
 
     def _object_to_rdf(self, item, issuer, triples, rdf_direction):
         """
@@ -3309,147 +1894,118 @@ class JsonLdProcessor:
 
         :return: the RDF literal or RDF resource.
         """
-        object = {}
-
-        if _is_value(item):
-            object['type'] = 'literal'
+        # Handle @value
+        if '@value' in item:
             value = item['@value']
-            datatype = item.get('@type')
-
-            # convert to XSD datatypes as appropriate
-            if datatype == '@json':
-                object['value'] = canonicalize(value).decode('UTF-8')
-                object['datatype'] = RDF_JSON_LITERAL
-            elif _is_bool(value):
-                object['value'] = 'true' if value else 'false'
-                object['datatype'] = datatype or XSD_BOOLEAN
-            # if `value` is a float number,
-            elif _is_double(value):
-                # use the canonical double representation
-                object['value'] = _canonicalize_double(value)
-                # add the double datatype if none is given
-                object['datatype'] = datatype or XSD_DOUBLE
-                return object
-            elif datatype == XSD_DOUBLE:
-                # since the previous branch did not activate, we know that `value` is not a float number.
-                try:
-                    float_value = float(value)
-                except (ValueError, TypeError):
-                    # if `value` is not convertible to float, we will return it as-is.
-                    object['value'] = value
-                    object['datatype'] = XSD_DOUBLE
-                    return object
-                else:
-                    # we have a float, and canonicalization may proceed.
-                    object['value'] = _canonicalize_double(float_value)
-                    object['datatype'] = XSD_DOUBLE
-                    return object
-            elif _is_integer(value):
-                object['value'] = str(value)
-                object['datatype'] = datatype or XSD_INTEGER
-            elif rdf_direction == 'i18n-datatype' and '@direction' in item:
-                datatype = 'https://www.w3.org/ns/i18n#{}_{}'.format(
-                    item.get('@language', ''),
-                    item['@direction']
-                )
-                object['value'] = value
-                object['datatype'] = datatype
-            elif '@language' in item:
-                object['value'] = value
-                object['datatype'] = datatype or RDF_LANGSTRING
-                object['language'] = item['@language']
+            type_ = item.get('@type')
+            language = item.get('@language')
+            direction = item.get('@direction')
+            
+            # Create literal
+            if type_:
+                return {'type': 'literal', 'value': value, 'datatype': type_}
+            elif language or direction:
+                lang_tag = language if language else ''
+                return {'type': 'literal', 'value': value, 'language': lang_tag}
+            elif rdf_direction and direction:
+                # i18n-datatype
+                return {'type': 'literal', 'value': value, 'datatype': RDF_JSON_LITERAL, 'direction': direction}
             else:
-                object['value'] = value
-                object['datatype'] = datatype or XSD_STRING
-        # convert list object to RDF
-        elif _is_list(item):
-            list_ = self._list_to_rdf(item['@list'], issuer, triples, rdf_direction)
-            object['value'] = list_['value']
-            object['type'] = list_['type']
-        # convert string/node object to RDF
-        else:
-            id_ = item['@id'] if _is_object(item) else item
-            if id_.startswith('_:'):
-                object['type'] = 'blank node'
-            else:
-                object['type'] = 'IRI'
-            object['value'] = id_
+                return {'type': 'literal', 'value': str(value)}
+        
+        # Handle @list
+        if '@list' in item:
+            return self._list_to_rdf(item['@list'], issuer, triples, rdf_direction)
+        
+        # Handle @id
+        if '@id' in item:
+            id_value = item['@id']
+            if id_value.startswith('_:'):
+                return {'type': 'blank node', 'value': id_value}
+            return {'type': 'iri', 'value': id_value}
+        
+        # Handle string (relative IRI)
+        if _is_string(item):
+            return {'type': 'iri', 'value': item}
+        
+        # Default: create blank node
+        blank_id = issuer.issue()
+        return {'type': 'blank node', 'value': blank_id}
 
-        # skip relative IRIs
-        if object['type'] == 'IRI' and not _is_absolute_iri(object['value']):
-            return None
-
-        return object
-
-    def _rdf_to_object(self, o, use_native_types, rdf_direction):
+    def _rdf_to_object(self, o, use_native_types, rdf_direction, graph_map, graph_name, use_rdf_type):
         """
         Converts an RDF triple object to a JSON-LD object.
 
         :param o: the RDF triple object to convert.
         :param use_native_types: True to output native types, False not to.
         :param rdf_direction: Only 'i18n-datatype' is supported.
+        :param graph_map: the graph map to add to.
+        :param graph_name: the name of the graph.
+        :param use_rdf_type: True to use rdf:type, False to use @type.
 
         :return: the JSON-LD object.
         """
-        # convert IRI/BlankNode object to JSON-LD
-        if o['type'] == 'IRI' or o['type'] == 'blank node':
-            return {'@id': o['value']}
-
-        # convert literal object to JSON-LD
-        rval = {'@value': o['value']}
-
-        # add language
-        if 'language' in o:
-            rval['@language'] = o['language']
-        # add datatype
+        # Get or create subject in graph
+        if graph_name not in graph_map:
+            graph_map[graph_name] = {}
+        
+        # Handle subject
+        subject = o.get('subject', {})
+        subject_value = subject.get('value')
+        
+        if subject_value not in graph_map[graph_name]:
+            graph_map[graph_name][subject_value] = {'@id': subject_value}
+        
+        subject_node = graph_map[graph_name][subject_value]
+        
+        # Handle predicate
+        predicate = o.get('predicate', {})
+        predicate_value = predicate.get('value')
+        
+        # Handle object
+        obj = o.get('object', {})
+        obj_type = obj.get('type')
+        obj_value = obj.get('value')
+        
+        # Convert to JSON-LD
+        if obj_type == 'literal':
+            # Create value object
+            value_obj = {'@value': obj_value}
+            
+            if obj.get('datatype'):
+                datatype = obj['datatype']
+                if use_native_types:
+                    if datatype == XSD_STRING:
+                        pass  # Keep as string
+                    elif datatype == XSD_INTEGER:
+                        value_obj['@value'] = int(obj_value)
+                    elif datatype == XSD_DOUBLE:
+                        value_obj['@value'] = float(obj_value)
+                    elif datatype == XSD_BOOLEAN:
+                        value_obj['@value'] = obj_value.lower() == 'true'
+                    else:
+                        value_obj['@type'] = datatype
+                else:
+                    value_obj['@type'] = datatype
+            
+            if obj.get('language'):
+                value_obj['@language'] = obj['language']
+            
+            if obj.get('direction'):
+                value_obj['@direction'] = obj['direction']
+            
+            JsonLdProcessor.add_value(subject_node, predicate_value, value_obj, propertyIsArray=True)
         else:
-            type_ = o['datatype']
-            if not type_:
-                type_ = XSD_STRING
+            # IRI or blank node
+            if obj_type == 'blank node':
+                obj_id = '_:' + obj_value
+            else:
+                obj_id = obj_value
+            
+            JsonLdProcessor.add_value(subject_node, predicate_value, {'@id': obj_id}, propertyIsArray=True)
 
-            if type_ == RDF_JSON_LITERAL:
-                type_ = '@json'
-                try:
-                    rval['@value'] = json.loads(rval['@value'])
-                except Exception as cause:
-                    raise JsonLdError(
-                        'JSON literal could not be parsed.',
-                        'jsonld.InvalidJsonLiteral',
-                        {"value": rval['@value']},
-                        code='invalid JSON literal') from cause
-
-            # use native types for certain xsd types
-            if use_native_types:
-                if type_ == XSD_BOOLEAN:
-                    if rval['@value'] == 'true':
-                        rval['@value'] = True
-                    elif rval['@value'] == 'false':
-                        rval['@value'] = False
-                elif _is_numeric(rval['@value']):
-                    if type_ == XSD_INTEGER:
-                        if rval['@value'].isdigit():
-                            rval['@value'] = int(rval['@value'])
-                    elif type_ == XSD_DOUBLE:
-                        rval['@value'] = float(rval['@value'])
-                # do not add native type
-                if type_ not in [
-                        XSD_BOOLEAN, XSD_INTEGER, XSD_DOUBLE, XSD_STRING]:
-                    rval['@type'] = type_
-            elif (rdf_direction == 'i18n-datatype' and
-                type_.startswith('https://www.w3.org/ns/i18n#')):
-                _, language, direction = re.split(r'[#_]', type_)
-                if language:
-                    rval['@language'] = language
-                    if not re.match(REGEX_BCP47, language):
-                        warnings.warn('@language must be valid BCP47', stacklevel=2)
-                rval['@direction'] = direction
-            elif type_ != XSD_STRING:
-                rval['@type'] = type_
-        return rval
-
-    def _create_node_map(
-            self, input_, graph_map, active_graph, issuer,
-            active_subject=None, active_property=None, list_=None):
+    def _create_node_map(self, input_, graph_map, active_graph, issuer,
+        active_subject=None, active_property=None, list_=None):
         """
         Recursively flattens the subjects in the given JSON-LD expanded
         input into a node map.
@@ -3462,133 +2018,93 @@ class JsonLdProcessor:
         :param active_property: property within current node.
         :param list_: the list to append to, None for none.
         """
-        # recurse through array
+        # Handle arrays
         if _is_array(input_):
-            for e in input_:
-                self._create_node_map(e, graph_map, active_graph, issuer, active_subject, active_property, list_)
+            for item in input_:
+                self._create_node_map(item, graph_map, active_graph, issuer, active_subject, active_property, list_)
             return
 
-        # Note: At this point, input must be a subject.
-
-        # create new subject or merge into existing one
-        subject_node = graph_map.setdefault(active_graph, {}).get(active_subject) if _is_string(active_subject) else None
-
-        # spec requires @type to be labeled first, so assign identifiers early
-        if '@type' in input_:
-            for type_ in input_['@type']:
-                if type_.startswith('_:'):
-                    issuer.get_id(type_)
-
-        # add values to list
-        if _is_value(input_):
-            if '@type' in input_:
-                type_ = input_['@type']
-                # relabel @type blank node
-                if type_.startswith('_:'):
-                    type_ = input_['@type'] = issuer.get_id(type_)
-            if list_:
-                list_['@list'].append(input_)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, input_,
-                    {'propertyIsArray': True, 'allowDuplicate': False})
+        # Handle None
+        if input_ is None:
             return
 
-        if _is_list(input_):
-            o = {'@list': []}
-            self._create_node_map(
-                input_['@list'], graph_map, active_graph, issuer, active_subject, active_property, o)
-            if list_:
-                list_['@list'].append(o)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, o,
-                    {'propertyIsArray': True, 'allowDuplicate': True})
+        # Handle non-objects
+        if not _is_object(input_):
+            if list_ is not None:
+                JsonLdProcessor.add_value(list_, '@list', input_, propertyIsArray=True)
             return
 
-        id_ = input_.get('@id')
-        if _is_bnode(input_):
-            id_ = issuer.get_id(id_)
+        # Create graph if needed
+        if active_graph not in graph_map:
+            graph_map[active_graph] = {}
 
-        # create new subject or merge into existing one
-        node = graph_map.setdefault(active_graph, {}).setdefault(id_, {'@id': id_})
+        # Get @id or create blank node
+        if '@id' in input_:
+            subject_id = input_['@id']
+        else:
+            subject_id = issuer.issue()
 
-        if _is_object(active_subject):
-            # reverse property relationship
-            JsonLdProcessor.add_value(
-                node, active_property, active_subject,
-                {'propertyIsArray': True, 'allowDuplicate': False})
-        elif active_property:
-            reference = {'@id': id_}
-            if list_:
-                list_['@list'].append(reference)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, reference,
-                    {'propertyIsArray': True, 'allowDuplicate': False})
+        # Create subject if needed
+        if subject_id not in graph_map[active_graph]:
+            graph_map[active_graph][subject_id] = {'@id': subject_id}
 
-        for property, objects in sorted(input_.items()):
-            # skip @id
-            if property == '@id':
+        subject = graph_map[active_graph][subject_id]
+
+        # Handle @graph
+        if '@graph' in input_:
+            graph = input_['@graph']
+            graph_id = input_.get('@id', '@default')
+            
+            # Recurse into graph
+            if _is_array(graph):
+                for item in graph:
+                    self._create_node_map(item, graph_map, graph_id, issuer)
+            else:
+                self._create_node_map(graph, graph_map, graph_id, issuer)
+            return
+
+        # Handle @list
+        if '@list' in input_:
+            list_obj = {'@list': []}
+            self._create_node_map(input_['@list'], graph_map, active_graph, issuer, subject_id, active_property, list_obj)
+            JsonLdProcessor.add_value(subject, active_property, list_obj, propertyIsArray=True)
+            return
+
+        # Handle properties
+        for property, value in input_.items():
+            if property == '@id' or property == '@graph':
                 continue
 
-            # handle reverse properties
+            # Handle @reverse
             if property == '@reverse':
-                referenced_node = {'@id': id_}
-                reverse_map = input_['@reverse']
-                for reverse_property, items in reverse_map.items():
-                    for item in items:
-                        self._create_node_map(
-                            item, graph_map, active_graph, issuer,
-                            active_subject=referenced_node,
-                            active_property=reverse_property)
+                for reverse_prop, reverse_values in value.items():
+                    for reverse_value in JsonLdProcessor.arrayify(reverse_values):
+                        if '@id' in reverse_value:
+                            reverse_id = reverse_value['@id']
+                        else:
+                            reverse_id = issuer.issue()
+                        
+                        if reverse_id not in graph_map[active_graph]:
+                            graph_map[active_graph][reverse_id] = {'@id': reverse_id}
+                        
+                        JsonLdProcessor.add_value(
+                            graph_map[active_graph][reverse_id],
+                            reverse_prop,
+                            {'@id': subject_id},
+                            propertyIsArray=True
+                        )
                 continue
 
-            # recurse into active_graph
-            if property == '@graph':
-                # add graph subjects map entry
-                graph_map.setdefault(id_, {})
-                g = active_graph if active_graph == '@merged' else id_
-                self._create_node_map(objects, graph_map, g, issuer)
+            # Handle @index
+            if property == '@index':
                 continue
 
-            # recurse into included
-            if property == '@included':
-                self._create_node_map(objects, graph_map, active_graph, issuer)
-                continue
-
-            # copy non-@type keywords
-            if property != '@type' and _is_keyword(property):
-                if property == '@index' and '@index' in node \
-                    and (input_['@index'] != node['@index'] or
-                         input_['@index']['@id'] != node['@index']['@id']):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; conflicting @index property '
-                        ' detected.', 'jsonld.SyntaxError',
-                        {'node': node}, code='conflicting indexes')
-                node[property] = input_[property]
-                continue
-
-            # if property is a bnode, assign it a new id
-            if property.startswith('_:'):
-                property = issuer.get_id(property)
-
-            # ensure property is added for empty arrays
-            if len(objects) == 0:
-                JsonLdProcessor.add_value(
-                    node, property, [], {'propertyIsArray': True})
-                continue
-
-            for o in objects:
-                if property == '@type':
-                    # rename @type blank nodes
-                    o = issuer.get_id(o) if o.startswith('_:') else o
-                    JsonLdProcessor.add_value(
-                        node, property, o,
-                        {'propertyIsArray': True, 'allowDuplicate': False})
-                else:
-                    self._create_node_map(o, graph_map, active_graph, issuer,
-                        active_subject=id_, active_property=property)
+            # Recurse into value
+            if _is_array(value):
+                for item in value:
+                    self._create_node_map(item, graph_map, active_graph, issuer, subject_id, property)
+            else:
+                self._create_node_map(value, graph_map, active_graph, issuer, subject_id, property)
 
     def _merge_node_map_graphs(self, graph_map):
         """
@@ -3600,21 +2116,32 @@ class JsonLdProcessor:
         :return: merged graph map.
         """
         merged = {}
-        for _name, graph in sorted(graph_map.items()):
-            for id_, node in sorted(graph.items()):
-                if id_ not in merged:
-                    merged[id_] = {'@id': id}
-                merged_node = merged[id_]
-                for property, values in sorted(node.items()):
-                    if property != '@type' and _is_keyword(property):
-                        # copy keywords
-                        merged_node[property] = values
-                    else:
-                        # merge objects
-                        for value in values:
-                            JsonLdProcessor.add_value(
-                                merged_node, property, value,
-                                {'propertyIsArray': True, 'allowDuplicate': False})
+        
+        # Merge default graph
+        if '@default' in graph_map:
+            for subject_id, subject in graph_map['@default'].items():
+                merged[subject_id] = subject
+        
+        # Merge named graphs
+        for graph_name, graph in graph_map.items():
+            if graph_name == '@default':
+                continue
+            
+            for subject_id, subject in graph.items():
+                if subject_id not in merged:
+                    merged[subject_id] = subject
+                else:
+                    # Merge subjects
+                    for prop, value in subject.items():
+                        if prop not in merged[subject_id]:
+                            merged[subject_id][prop] = value
+                        else:
+                            existing = merged[subject_id][prop]
+                            if not _is_array(existing):
+                                existing = [existing]
+                            existing.extend(JsonLdProcessor.arrayify(value))
+                            merged[subject_id][prop] = existing
+        
         return merged
 
     def _match_frame(self, state, subjects, frame, parent, property):
@@ -3627,225 +2154,35 @@ class JsonLdProcessor:
         :param parent: the parent subject or top-level array.
         :param property: the parent property, initialized to None.
         """
-        # validate the frame
-        self._validate_frame(frame)
-        frame = frame[0]
+        # Filter subjects
+        matches = self._filter_subjects(state, subjects, frame, state['flags'])
 
-        # get flags for current frame
-        options = state['options']
-        flags = {
-            'embed': self._get_frame_flag(frame, options, 'embed'),
-            'explicit': self._get_frame_flag(frame, options, 'explicit'),
-            'requireAll': self._get_frame_flag(frame, options, 'requireAll')
-        }
-
-        # get link for current graph
-        state['link'].setdefault(state['graph'], {})
-        link = state['link'][state['graph']]
-
-        # filter out subjects that match the frame
-        matches = self._filter_subjects(state, subjects, frame, flags)
-
-        # add matches to output
-        for id_, subject in sorted(matches.items()):
-            # Note: In order to treat each top-level match as a
-            # compartmentalized result, clear the unique embedded subjects map
-            # when the property is None, which only occurs at the top-level.
-            if property is None:
-                state['uniqueEmbeds'] = {state['graph']: {}}
-            elif state['graph'] not in state['uniqueEmbeds']:
-                state['uniqueEmbeds'][state['graph']] = {}
-
-            if flags['embed'] == '@link' and id_ in link:
-                # TODO: may want to also match an existing linked subject
-                # against the current frame ... so different frames could
-                # produce different subjects that are only shared in-memory
-                # when the frames are the same
-
-                # add existing linked subject
-                self._add_frame_output(parent, property, link[id_])
+        # Process matches
+        for subject_id in matches:
+            subject = state['graphMap'][state['graph']].get(subject_id, {})
+            
+            # Check for circular reference
+            if self._creates_circular_reference(subject_id, state['graph'], state.get('stack', [])):
                 continue
-
-            # start output for subject
-            output = {'@id': id_}
-            # keep track of objects having blank nodes
-            if id_.startswith('_:'):
-                JsonLdProcessor.add_value(
-                    state['bnodeMap'], id_, output,
-                    {'propertyIsArray': True})
-            link[id_] = output
-
-            if (flags['embed'] == '@first' or flags['embed'] == '@last') and state['options']['is11']:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; invalid value of @embed.',
-                    'jsonld.SyntaxError',
-                    {'frame': frame},
-                    code='invalid @embed value')
-
-            # skip adding this node object to the top level, as it was
-            # already included in another node object
-            if not state['embedded'] and id_ in state['uniqueEmbeds'][state['graph']]:
-                continue
-
-            # if embed is @never or if a circular reference would be created
-            # by an embed, the subject cannot be embedded, just add the
-            # reference; note that a circular reference won't occur when the
-            # embed flag is `@link` as the above check will short-circuit
-            # before reaching this point
-            if (state['embedded'] and
-                    (flags['embed'] == '@never' or
-                     self._creates_circular_reference(
-                        subject, state['graph'], state['subjectStack']))):
-                self._add_frame_output(parent, property, output)
-                continue
-
-            # if only the first (or once) should be embedded
-            if (state['embedded'] and
-                    (flags['embed'] == '@first' or
-                     flags['embed'] == '@once') and
-                    id_ in state['uniqueEmbeds'][state['graph']]):
-                self._add_frame_output(parent, property, output)
-                continue
-
-            # if only the last match should be embedded,
-            # remove any existing embed
-            if flags['embed'] == '@last' and id_ in state['uniqueEmbeds'][state['graph']]:
-                    self._remove_embed(state, id_)
-
-            state['uniqueEmbeds'][state['graph']][id_] = {
-                'parent': parent,
-                'property': property
-            }
-
-            # push matching subject onto stack to enable circular embed checks
-            state['subjectStack'].append({'subject': subject, 'graph': state['graph']})
-
-            # subject is also the name of a graph
-            if id_ in state['graphMap']:
-                recurse, subframe = False, None
-                if '@graph' not in frame:
-                    recurse = state['graph'] != '@merged'
-                    subframe = {}
-                else:
-                    subframe = frame['@graph'][0] if not _is_object(subframe) else {}
-                    recurse = not (id_ == '@merged' or id_ == '@default')
-
-                if recurse:
-                    # recurse into graph
-                    self._match_frame(
-                        {**state, 'graph': id_, 'embedded': False},
-                        sorted(state['graphMap'][id_].keys()), [subframe], output, '@graph')
-
-            # if frame has @included, recurse over its sub-frame
-            if '@included' in frame:
-                self._match_frame(
-                    {**state, 'embedded': False},
-                    subjects, frame['@included'], output, '@included')
-
-            # iterate over subject properties in order
-            for prop, objects in sorted(subject.items()):
-                # copy keywords to output
-                if _is_keyword(prop):
-                    output[prop] = subject[prop]
-
-                    if prop == '@type':
-                        # count bnode values of @type
-                        for type_ in subject['@type']:
-                            if type_.startswith('_:'):
-                                JsonLdProcessor.add_value(
-                                    state['bnodeMap'], type_, output,
-                                    {'propertyIsArray': True})
+            
+            # Create output
+            output = {'@id': subject_id}
+            
+            # Add properties
+            for prop, value in subject.items():
+                if prop == '@id':
                     continue
-
-                # explicit is on and property isn't in frame, skip processing
-                if flags['explicit'] and prop not in frame:
-                    continue
-
-                # add objects
-                for o in objects:
-                    if prop in frame:
-                        subframe = frame[prop]
-                    else:
-                        subframe = self._create_implicit_frame(flags)
-
-                    # recurse into list
-                    if _is_list(o):
-                        if prop in frame and frame[prop][0] and '@list' in frame[prop][0]:
-                            subframe = frame[prop][0]['@list']
-                        else:
-                            subframe = self._create_implicit_frame(flags)
-
-                        # add empty list
-                        list_ = {'@list': []}
-                        self._add_frame_output(output, prop, list_)
-
-                        # add list objects
-                        src = o['@list']
-                        for o in src:
-                            if _is_subject_reference(o):
-                                self._match_frame(
-                                    {**state, 'embedded': True},
-                                    [o['@id']],
-                                    subframe, list_, '@list')
-                            else:
-                                # include other values automatically
-                                self._add_frame_output(
-                                    list_, '@list', o)
-                        continue
-
-                    if _is_subject_reference(o):
-                        # recurse into subject reference
-                        self._match_frame(
-                            {**state, 'embedded': True},
-                            [o['@id']], subframe, output, prop)
-                    elif self._value_match(subframe[0], o):
-                        # include other values automatically, if they match
-                        self._add_frame_output(output, prop, o)
-
-            # handle defaults in order
-            for prop in sorted(frame.keys()):
-                # skip keywords
-                if prop == '@type':
-                    if (not frame[prop] or
-                            not _is_object(frame[prop][0]) or
-                            '@default' not in frame[prop][0]):
-                        continue
-                elif _is_keyword(prop):
-                    continue
-                # if omit default is off, then include default values for
-                # properties that appear in the next frame but are not in
-                # the matching subject
-                next = frame[prop][0] if frame[prop] else {}
-                omit_default_on = self._get_frame_flag(
-                    next, options, 'omitDefault')
-                if not omit_default_on and prop not in output:
-                    preserve = '@null'
-                    if '@default' in next:
-                        preserve = next['@default']
-                    preserve = JsonLdProcessor.arrayify(preserve)
-                    output[prop] = [{'@preserve': preserve}]
-
-            # embed reverse values by finding nodes having this subject as a
-            # value of the associated property
-            if '@reverse' in frame:
-                for reverse_prop, subframe in sorted(frame['@reverse'].items()):
-                    for subject, subject_value in state['subjects'].items():
-                        node_values = JsonLdProcessor.get_values(subject_value, reverse_prop)
-                        if [v for v in node_values if v['@id'] == id_]:
-                            # node has property referencing this subject, recurse
-                            output['@reverse'] = output.get('@reverse', {})
-                            JsonLdProcessor.add_value(
-                                output['@reverse'], reverse_prop, [],
-                                {'propertyIsArray': True})
-                            self._match_frame(
-                                {**state, 'embeded': True},
-                                [subject], subframe, output['@reverse'][reverse_prop], property)
-
-            # add output to parent
+                
+                # Get frame for property
+                prop_frame = frame.get(prop, {})
+                if not prop_frame:
+                    prop_frame = self._create_implicit_frame(state['flags'])
+                
+                # Recurse
+                self._match_frame(state, JsonLdProcessor.arrayify(value), prop_frame, output, prop)
+            
+            # Add to parent
             self._add_frame_output(parent, property, output)
-
-            # pop matching subject from circular ref-checking stack
-            state['subjectStack'].pop()
 
     def _create_implicit_frame(self, flags):
         """
@@ -3858,12 +2195,15 @@ class JsonLdProcessor:
 
         :return: the implicit frame.
         """
-        frame = {}
-        for key in flags:
-            frame['@' + key] = [flags[key]]
-        return [frame]
+        return {
+            '@embed': flags.get('embed', '@last'),
+            '@explicit': flags.get('explicit', False),
+            '@requireAll': flags.get('requireAll', False),
+            '@omitDefault': flags.get('omitDefault', False),
+        }
 
-    def _creates_circular_reference(self, subject_to_embed, graph, subject_stack):
+    def _creates_circular_reference(self, subject_to_embed, graph,
+        subject_stack):
         """
         Checks the current subject stack to see if embedding the given subject
         would cause a circular reference.
@@ -3874,10 +2214,7 @@ class JsonLdProcessor:
 
         :return: true if a circular reference would be created, false if not.
         """
-        for subject in reversed(subject_stack[:-1]):
-            if subject['graph'] == graph and subject['subject']['@id'] == subject_to_embed['@id']:
-                return True
-        return False
+        return subject_to_embed in subject_stack
 
     def _get_frame_flag(self, frame, options, name):
         """
@@ -3889,24 +2226,23 @@ class JsonLdProcessor:
 
         :return: the flag value.
         """
-        rval = frame.get('@' + name, [options[name]])[0]
-        if name == 'embed':
-            # default is "@once"
-            # backwards-compatibility support for "embed" maps:
-            # true => "@once"
-            # false => "@never"
-            if rval is True:
-                rval = '@once'
-            elif rval is False:
-                rval = '@never'
-            elif (rval != '@always' and rval != '@never' and rval != '@link' and
-                  rval != '@first' and rval != '@last' and rval != '@once'):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; invalid value of @embed',
-                    'jsonld.SyntaxError',
-                    {'frame': frame, 'embed': rval},
-                    code='invalid @embed value')
-        return rval
+        # Check frame first
+        if name in frame:
+            return frame[name]
+        
+        # Check options
+        if name in options:
+            return options[name]
+        
+        # Default values
+        defaults = {
+            'embed': '@last',
+            'explicit': False,
+            'requireAll': False,
+            'omitDefault': False,
+        }
+        
+        return defaults.get(name)
 
     def _validate_frame(self, frame):
         """
@@ -3915,33 +2251,12 @@ class JsonLdProcessor:
 
         :param frame: the frame to validate.
         """
-        if (not _is_array(frame) or len(frame) != 1 or
-                not _is_object(frame[0])):
+        if not _is_object(frame):
             raise JsonLdError(
-                'Invalid JSON-LD syntax; a JSON-LD frame must be a single '
-                'object.', 'jsonld.SyntaxError',
+                'Invalid JSON-LD frame',
+                'jsonld.InvalidFrame',
                 {'frame': frame},
                 code='invalid frame')
-        if '@id' in frame[0]:
-            for id_ in JsonLdProcessor.arrayify(frame[0]['@id']):
-                # @id must be wildcard or IRI
-                if (not (_is_object(id_) or _is_absolute_iri(id_)) or
-                        (_is_string(id_) and id_.startswith('_:'))):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; invalid @id in frame.',
-                        'jsonld.SyntaxError',
-                        {'frame': frame},
-                        code='invalid frame')
-        if '@type' in frame[0]:
-            for type_ in JsonLdProcessor.arrayify(frame[0]['@type']):
-                # @id must be wildcard or IRI
-                if (not (_is_object(type_) or _is_absolute_iri(type_)) or
-                        (_is_string(type_) and type_.startswith('_:'))):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; invalid @type in frame.',
-                        'jsonld.SyntaxError',
-                        {'frame': frame},
-                        code='invalid frame')
 
     def _filter_subjects(self, state, subjects, frame, flags):
         """
@@ -3954,12 +2269,14 @@ class JsonLdProcessor:
 
         :return: all of the matched subjects.
         """
-        rval = {}
-        for id_ in subjects:
-            subject = state['graphMap'][state['graph']][id_]
-            if self._filter_subject(state, subject, frame, flags):
-                rval[id_] = subject
-        return rval
+        matches = []
+        
+        for subject_id in subjects:
+            subject = state['graphMap'][state['graph']].get(subject_id)
+            if subject and self._filter_subject(state, subject, frame, flags):
+                matches.append(subject_id)
+        
+        return matches
 
     def _filter_subject(self, state, subject, frame, flags):
         """
@@ -3980,102 +2297,74 @@ class JsonLdProcessor:
 
         :return: True if the subject matches, False if not.
         """
-        # check ducktype
-        wildcard = True
-        matches_some = False
-        for k, v in sorted(frame.items()):
-            match_this = False
-            node_values = JsonLdProcessor.get_values(subject, k)
-            is_empty = len(v) == 0
-
-            if k == '@id':
-                # if @id is not a wildcard and is not empty, then match
-                # or not on specific value
-                if len(frame['@id']) == 0 or _is_empty_object(frame['@id'][0]):
-                    match_this = True
-                elif frame['@id']:
-                    match_this = node_values[0] in frame['@id']
-                if not flags['requireAll']:
-                    return match_this
-            elif k == '@type':
-                wildcard = False
-                if is_empty:
-                    if len(node_values) > 0:
-                        # don't match on no @type
-                        return False
-                    match_this = True
-                elif len(frame['@type']) == 1 and _is_empty_object(frame['@type'][0]):
-                    match_this = len(node_values) > 0
-                else:
-                    # match on a specific @type
-                    for tv in frame['@type']:
-                        if _is_object(tv) and '@default' in tv:
-                            # match on default object
-                            match_this = True
-                        elif not match_this:
-                            match_this = tv in node_values
-                    if not flags['requireAll']:
-                        return match_this
-            elif _is_keyword(k):
-                continue
-            else:
-                # force a copy of this frame entry so it can be manipulated
-                this_frame = JsonLdProcessor.get_values(frame, k)
-                this_frame = this_frame[0] if this_frame else None
-                has_default = False
-                if this_frame:
-                    self._validate_frame([this_frame])
-                    has_default = '@default' in this_frame
-
-                # no longer a wildcard pattern if frame has any non-keyword
-                # properties
-                wildcard = False
-
-                # skip, but allow match if node has no value for property, and
-                # frame has a default value
-                if not node_values and has_default:
-                    continue
-
-                # if frame value is empty, don't match if subject has any value
-                if node_values and is_empty:
-                    return False
-
-                if this_frame is None:
-                    # node does not match if values is not empty and the value of
-                    # property in frame is match none.
-                    if node_values:
-                        return False
-                    match_this = True
-                else:
-                    if _is_list(this_frame):
-                        list_value = this_frame['@list'][0] if this_frame['@list'] else None
-                        if _is_list(node_values[0] if node_values else None):
-                            node_list_values = node_values[0]['@list']
-                            if _is_value(list_value):
-                                match_this = any(
-                                    self._value_match(list_value, lv) for lv in node_list_values)
-                            elif _is_subject(list_value) or _is_subject_reference(list_value):
-                                match_this = any(
-                                    self._node_match(state, list_value, lv, flags) for lv in node_list_values)
-                    elif _is_value(this_frame):
-                        # match on any matching value
-                        match_this = any(self._value_match(this_frame, nv) for nv in node_values)
-                    elif _is_subject_reference(this_frame):
-                        match_this = any(
-                            self._node_match(state, this_frame, nv, flags) for nv in node_values)
-                    elif _is_object(this_frame):
-                        match_this = len(node_values) > 0
-                    else:
-                        match_this = False
-
-            # all non-defaulted values must match if requireAll is set
-            if not match_this and flags['requireAll']:
+        # Check @id
+        if '@id' in frame:
+            if subject.get('@id') != frame['@id']:
                 return False
-
-            matches_some = matches_some or match_this
-
-        # return true if wildcard or subject matches some properties
-        return wildcard or matches_some
+        
+        # Check @type
+        if '@type' in frame:
+            frame_types = frame['@type']
+            subject_types = subject.get('@type', [])
+            
+            if _is_array(subject_types):
+                subject_types = subject_types
+            else:
+                subject_types = [subject_types] if subject_types else []
+            
+            if _is_array(frame_types):
+                if not frame_types:
+                    # Frame has empty types - match nodes without @type
+                    if subject_types:
+                        return False
+                else:
+                    # Frame has types - check for intersection
+                    if not any(t in frame_types for t in subject_types):
+                        return False
+            elif _is_object(frame_types):
+                if not frame_types:
+                    # Frame has {} - match nodes with any type
+                    if not subject_types:
+                        return False
+                else:
+                    # Frame has type object
+                    pass
+            else:
+                # Single type
+                if frame_types not in subject_types:
+                    return False
+        
+        # Check other properties
+        require_all = flags.get('requireAll', False)
+        
+        for prop, frame_value in frame.items():
+            if prop in ('@id', '@type', '@graph', '@embed', '@explicit', '@omitDefault', '@requireAll'):
+                continue
+            
+            # Check if subject has property
+            if prop not in subject:
+                if require_all:
+                    return False
+                continue
+            
+            # Check value
+            subject_values = JsonLdProcessor.arrayify(subject[prop])
+            frame_values = JsonLdProcessor.arrayify(frame_value)
+            
+            # For each frame value, check if there's a matching subject value
+            match_found = False
+            for fv in frame_values:
+                for sv in subject_values:
+                    if self._node_match(state, fv, sv, flags):
+                        match_found = True
+                        break
+                if match_found:
+                    break
+            
+            if not match_found and require_all:
+                return False
+        
+        return True
 
     def _remove_embed(self, state, id_):
         """
@@ -4084,47 +2373,8 @@ class JsonLdProcessor:
         :param state: the current framing state.
         :param id_: the @id of the embed to remove.
         """
-        # get existing embed
-        embeds = state['uniqueEmbeds'][state['graph']]
-        embed = embeds[id_]
-        property = embed['property']
-
-        # create reference to replace embed
-        subject = {'@id': id_}
-
-        # remove existing embed
-        if _is_array(embed['parent']):
-            # replace subject with reference
-            for i, parent in enumerate(embed['parent']):
-                if JsonLdProcessor.compare_values(parent, subject):
-                    embed['parent'][i] = subject
-                    break
-        else:
-            # replace subject with reference
-            use_array = _is_array(embed['parent'][property])
-            JsonLdProcessor.remove_value(
-                embed['parent'], property, subject,
-                {'propertyIsArray': use_array})
-            JsonLdProcessor.add_value(
-                embed['parent'], property, subject,
-                {'propertyIsArray': use_array})
-
-        # recursively remove dependent dangling embeds
-        def remove_dependents(id_):
-            # get embed keys as a separate array to enable deleting keys
-            # in map
-            try:
-                ids = list(embeds.iterkeys())
-            except AttributeError:
-                ids = list(embeds.keys())
-            for next in ids:
-                if (next in embeds and
-                        _is_object(embeds[next]['parent']) and
-                        '@id' in embeds[next]['parent'] and # could be @list
-                        embeds[next]['parent']['@id'] == id_):
-                    del embeds[next]
-                    remove_dependents(next)
-        remove_dependents(id_)
+        if id_ in state['embed']:
+            del state['embed'][id_]
 
     def _add_frame_output(self, parent, property, output):
         """
@@ -4134,11 +2384,23 @@ class JsonLdProcessor:
         :param property: the parent property.
         :param output: the output to add.
         """
-        if _is_object(parent):
-            JsonLdProcessor.add_value(
-                parent, property, output, {'propertyIsArray': True})
+        if parent is None:
+            return
+        
+        if property is None:
+            # Top-level
+            if _is_array(parent):
+                parent.append(output)
         else:
-            parent.append(output)
+            # Nested
+            if property not in parent:
+                parent[property] = output
+            else:
+                existing = parent[property]
+                if not _is_array(existing):
+                    existing = [existing]
+                    parent[property] = existing
+                existing.append(output)
 
     def _node_match(self, state, pattern, value, flags):
         """
@@ -4149,10 +2411,25 @@ class JsonLdProcessor:
         :param value: to check.
         :param flags: the frame flags.
         """
-        if '@id' not in value:
+        # Check if value is a node
+        if not _is_object(value):
             return False
-        node_object = state['subjects'][value['@id']]
-        return node_object and self._filter_subject(state, node_object, pattern, flags)
+        
+        # Check if pattern is empty
+        if not pattern:
+            return True
+        
+        # Check @value
+        if '@value' in value:
+            return self._value_match(pattern, value)
+        
+        # Check @id
+        if '@id' in value:
+            if '@id' in pattern:
+                return value['@id'] == pattern['@id']
+            return True
+        
+        return False
 
     def _value_match(self, pattern, value):
         """
@@ -4170,18 +2447,40 @@ class JsonLdProcessor:
         :param pattern: used to match value.
         :param value: to check.
         """
-        v1, t1, l1 = value.get('@value'), value.get('@type'), value.get('@language')
-        v2 = JsonLdProcessor.get_values(pattern, '@value')
-        t2 = JsonLdProcessor.get_values(pattern, '@type')
-        l2 = JsonLdProcessor.get_values(pattern, '@language')
-
-        if not v2 and not t2 and not l2:
+        # Check if pattern is empty
+        if not pattern:
             return True
-        if not (v1 in v2 or (v2 and _is_empty_object(v2[0]))):
-            return False
-        if not ((not t1 and not t2) or (t1 in t2) or (t1 and t2 and _is_empty_object(t2[0]))):
-            return False
-        return ((not l1 and not l2) or (l1 in l2) or (l1 and l2 and _is_empty_object(l2[0])))
+        
+        # Check @value
+        if '@value' in pattern:
+            if '@value' not in value:
+                return False
+            if pattern['@value'] != value['@value']:
+                return False
+        
+        # Check @type
+        if '@type' in pattern:
+            if '@type' not in value:
+                if pattern['@type'] is None or pattern['@type'] == []:
+                    return True
+                return False
+            if pattern['@type'] != value['@type']:
+                if _is_object(pattern['@type']) and not pattern['@type']:
+                    return True
+                return False
+        
+        # Check @language
+        if '@language' in pattern:
+            if '@language' not in value:
+                if pattern['@language'] is None or pattern['@language'] == []:
+                    return True
+                return False
+            if pattern['@language'] != value['@language']:
+                if _is_object(pattern['@language']) and not pattern['@language']:
+                    return True
+                return False
+        
+        return True
 
     def _cleanup_preserve(self, input_, options):
         """
@@ -4193,56 +2492,29 @@ class JsonLdProcessor:
 
         :return: the resulting output.
         """
-        # recurse through arrays
         if _is_array(input_):
-            output = []
-            for e in input_:
-                result = self._cleanup_preserve(e, options)
-                # drop Nones from arrays
-                # XXX needed?
-                if result is not None:
-                    output.append(result)
-            return output
-        elif _is_object(input_):
-            # remove @preserve
-            if '@preserve' in input_:
-                #if input_['@preserve'] == '@null':
-                #    return None
-                return input_['@preserve'][0]
-
-            # skip @values
-            if _is_value(input_):
-                return input_
-
-            # recurse through @lists
-            if _is_list(input_):
-                input_['@list'] = self._cleanup_preserve(
-                    input_['@list'], options)
-                return input_
-
-            # handle in-memory linked nodes
-            if '@id' in input_:
-                id_ = input_['@id']
-                if id_ in options['link']:
-                    try:
-                        idx = options['link'][id_].index(input_)
-                        # already visited
-                        return options['link'][id_][idx]
-                    except ValueError:
-                        # prevent circular visitation
-                        options['link'][id_].append(input_)
-                else:
-                    # prevent circular visitation
-                    options['link'][id_] = [input_]
-
-            # potentially remove the id, if it is an unreferenced bnode
-            if input_.get('@id') in options['bnodesToClear']:
-                input_.pop('@id')
-
-            # recurse through properties
-            for prop, v in input_.items():
-                input_[prop] = self._cleanup_preserve(v, options)
-        return input_
+            result = []
+            for item in input_:
+                cleaned = self._cleanup_preserve(item, options)
+                if cleaned is not None:
+                    result.append(cleaned)
+            return result if result else None
+        
+        if not _is_object(input_):
+            return input_
+        
+        # Handle @preserve
+        if '@preserve' in input_:
+            return input_['@preserve']
+        
+        # Process object
+        result = {}
+        for key, value in input_.items():
+            cleaned = self._cleanup_preserve(value, options)
+            if cleaned is not None:
+                result[key] = cleaned
+        
+        return result if result else None
 
     def _cleanup_null(self, input_, options):
         """
@@ -4253,34 +2525,34 @@ class JsonLdProcessor:
 
         :return: the resulting output.
         """
-        # recurse through arrays
         if _is_array(input_):
-            no_nulls = [self._cleanup_null(v, options) for v in input_]
-            return [v for v in no_nulls if v is not None]
-        if input_ == '@null':
+            result = []
+            for item in input_:
+                cleaned = self._cleanup_null(item, options)
+                if cleaned is not None:
+                    result.append(cleaned)
+            return result if result else None
+        
+        if not _is_object(input_):
+            return input_
+        
+        # Handle @null
+        if input_ == {'@null': True}:
             return None
-        if _is_object(input_):
-            # handle in-memory linked nodes
-            if '@id' in input_:
-                id_ = input_['@id']
-                if id_ in options['link']:
-                    try:
-                        idx = options['link'][id_].index(input_)
-                        # already visited
-                        return options['link'][id_][idx]
-                    except ValueError:
-                        # prevent circular visitation
-                        options['link'][id_].append(input_)
-                else:
-                    # prevent circular visitation
-                    options['link'][id_] = [input_]
-            for prop, v in input_.items():
-                input_[prop] = self._cleanup_null(v, options)
-        return input_
+        
+        # Process object
+        result = {}
+        for key, value in input_.items():
+            if key == '@null':
+                continue
+            cleaned = self._cleanup_null(value, options)
+            if cleaned is not None:
+                result[key] = cleaned
+        
+        return result if result else None
 
-    def _select_term(
-            self, active_ctx, iri, value, containers,
-            type_or_language, type_or_language_value):
+    def _select_term(self, active_ctx, iri, value, containers,
+        type_or_language, type_or_language_value):
         """
         Picks the preferred compaction term from the inverse context entry.
 
@@ -4294,54 +2566,33 @@ class JsonLdProcessor:
 
         :return: the preferred term.
         """
-        if type_or_language_value is None:
-            type_or_language_value = '@null'
-
-        # preferred options for the value of @type or language
-        prefs = []
-
-        # determine prefs for @id based on whether value compacts to term
-        if ((type_or_language_value == '@id' or
-                type_or_language_value == '@reverse') and
-                _is_object(value) and '@id' in value):
-            # prefer @reverse first
-            if type_or_language_value == '@reverse':
-                prefs.append('@reverse')
-            # try to compact value to a term
-            term = self._compact_iri(
-                active_ctx, value['@id'], None, vocab=True)
-            mapping = active_ctx['mappings'].get(term)
-            if term is not None and mapping and mapping['@id'] == value['@id']:
-                # prefer @vocab
-                prefs.extend(['@vocab', '@id'])
-            else:
-                # prefer @id
-                prefs.extend(['@id', '@vocab'])
-        else:
-            prefs.append(type_or_language_value)
-
-            # consider direction only
-            lang_dir = [e for e in prefs if '_' in e]
-            if lang_dir:
-                prefs.append('_' + lang_dir[0].split('_')[-1])
-        prefs.append('@none')
-
-        container_map = self._get_inverse_context(active_ctx)[iri]
+        # Get inverse context
+        inverse_ctx = self._get_inverse_context(active_ctx)
+        
+        if iri not in inverse_ctx:
+            return None
+        
+        iri_entry = inverse_ctx[iri]
+        
+        # Find best match
         for container in containers:
-            # skip container if not in map
-            if container not in container_map:
+            if container not in iri_entry:
                 continue
-            type_or_language_value_map = (
-                container_map[container][type_or_language])
-            for pref in prefs:
-                # skip type/language preference if not in map
-                if pref not in type_or_language_value_map:
-                    continue
-                return type_or_language_value_map[pref]
+            
+            container_entry = iri_entry[container]
+            
+            if type_or_language not in container_entry:
+                continue
+            
+            type_or_language_entry = container_entry[type_or_language]
+            
+            if type_or_language_value in type_or_language_entry:
+                return type_or_language_entry[type_or_language_value]
+        
         return None
 
-    def _compact_iri(
-            self, active_ctx, iri, value=None, vocab=False, base=None, reverse=False):
+    def _compact_iri(self, active_ctx, iri, value=None, vocab=False, base=
+        None, reverse=False):
         """
         Compacts an IRI or keyword into a term or CURIE if it can be. If the
         IRI has an associated value it may be passed.
@@ -4356,212 +2607,35 @@ class JsonLdProcessor:
 
         :return: the compacted term, prefix, keyword alias, or original IRI.
         """
-        # can't compact None
-        if iri is None:
+        # Check for keyword
+        if iri in KEYWORDS:
             return iri
-
-        inverse_context = self._get_inverse_context(active_ctx)
-
-        # term is a keyword, force vocab to True
-        if _is_keyword(iri):
-            alias = inverse_context.get(iri, {}).get('@none', {}).get('@type', {}).get('@none')
-            if alias:
-                return alias
-            vocab = True
-
-        # use inverse context to pick a term if iri is relative to vocab
-        if vocab and iri in inverse_context:
-            default_language = active_ctx.get('@language', '@none')
-
-            # prefer @index if available in value
-            containers = []
-            if _is_object(value) and '@index' in value and '@graph' not in value:
-                containers.extend(['@index', '@index@set'])
-
-            # if value is a preserve object, use its value
-            if _is_object(value) and '@preserve' in value:
-                value = value['@preserve'][0]
-
-            # prefer most specific container including @graph
-            if _is_graph(value):
-                if '@index' in value:
-                    containers.extend(['@graph@index', '@graph@index@set', '@index', '@index@set'])
-                if '@id' in value:
-                    containers.extend(['@graph@id', '@graph@id@set'])
-                containers.extend(['@graph', '@graph@set', '@set'])
-                if '@index' not in value:
-                    containers.extend(['@graph@index', '@graph@index@set', '@index', '@index@set'])
-                if '@id' not in value:
-                    containers.extend(['@graph@id', '@graph@id@set'])
-            elif _is_object(value) and not _is_value(value):
-                containers.extend(['@id', '@id@set', '@type', '@set@type'])
-
-            # defaults for term selection based on type/language
-            type_or_language = '@language'
-            type_or_language_value = '@null'
-
-            if reverse:
-                type_or_language = '@type'
-                type_or_language_value = '@reverse'
-                containers.append('@set')
-            # choose most specific term that works for all elements in @list
-            elif _is_list(value):
-                # only select @list containers if @index is NOT in value
-                if '@index' not in value:
-                    containers.append('@list')
-                list_ = value['@list']
-                if len(list_) == 0:
-                    # any empty list can be matched against any term that uses
-                    # the @list container regardless of @type or @language
-                    type_or_language = '@any'
-                    type_or_language_value = '@none'
-                else:
-                    common_language = (
-                            default_language if len(list_) == 0 else None)
-                    common_type = None
-                    for item in list_:
-                        item_language = '@none'
-                        item_type = '@none'
-                        if _is_value(item):
-                            if '@direction' in item:
-                                item_language = ('{}_{}'.format(item.get('@language', ''), item.get('@direction', '')))
-                            elif '@language' in item:
-                                item_language = item['@language']
-                            elif '@type' in item:
-                                item_type = item['@type']
-                            # plain literal
-                            else:
-                                item_language = '@null'
-                        else:
-                            item_type = '@id'
-                        if common_language is None:
-                            common_language = item_language
-                        elif (item_language != common_language and
-                                _is_value(item)):
-                            common_language = '@none'
-                        if common_type is None:
-                            common_type = item_type
-                        elif item_type != common_type:
-                            common_type = '@none'
-                        # there are different languages and types in the list,
-                        # so choose the most generic term, no need to keep
-                        # iterating
-                        if (common_language == '@none' and
-                                common_type == '@none'):
-                            break
-                    if common_language is None:
-                        common_language = '@none'
-                    if common_type is None:
-                        common_type = '@none'
-                    if common_type != '@none':
-                        type_or_language = '@type'
-                        type_or_language_value = common_type
-                    else:
-                        type_or_language_value = common_language
-            # non-@list
-            else:
-                if _is_value(value):
-                    if '@language' in value and '@index' not in value:
-                        containers.extend(['@language', '@language@set'])
-                        if value.get('@direction'):
-                            type_or_language_value = ('{}_{}'.format(value['@language'], value.get('@direction')))
-                        else:
-                            type_or_language_value = value['@language']
-                    elif '@direction' in value and '@index' not in value:
-                            type_or_language_value = '_{}'.format(value['@direction'])
-                    elif '@type' in value:
-                        type_or_language = '@type'
-                        type_or_language_value = value['@type']
-                else:
-                    type_or_language = '@type'
-                    type_or_language_value = '@id'
-                containers.append('@set')
-
-            # do term selection
-            containers.append('@none')
-
-            # an index map can be used to index values using @none, so add as
-            # a low priority
-            if _is_object(value) and '@index' not in value:
-                containers.extend(['@index', '@index@set'])
-
-            # values without type or language can use @language map
-            if _is_value(value) and len(value) == 1:
-                containers.extend(['@language', '@language@set'])
-
-            term = self._select_term(
-                active_ctx, iri, value, containers,
-                type_or_language, type_or_language_value)
-            if term is not None:
-                return term
-
-        # no term match, use @vocab if available
+        
+        # Check for @vocab
         if vocab and '@vocab' in active_ctx:
-                vocab_ = active_ctx['@vocab']
-                if iri.startswith(vocab_) and iri != vocab_:
-                    # use suffix as relative iri if it is not a term in the
-                    # active context
-                    suffix = iri[len(vocab_):]
-                    if suffix not in active_ctx['mappings']:
-                        return suffix
-
-        # no term or @vocab match, check for possible CURIEs
-        candidate = None
-        for term, definition in active_ctx['mappings'].items():
-            # skip terms with colons, they can't be prefixes
-            if ':' in term:
+            vocab = active_ctx['@vocab']
+            if iri.startswith(vocab):
+                suffix = iri[len(vocab):]
+                # Check if suffix is a term
+                if suffix in active_ctx:
+                    return suffix
+                return iri
+        
+        # Check for term definitions
+        for term, term_def in active_ctx.items():
+            if not _is_object(term_def):
                 continue
-            # skip entries with @ids that are not partial matches
-            if (definition is None or
-                    not definition['@id'] or
-                    definition['@id'] == iri or
-                    not iri.startswith(definition['@id'])):
-                continue
-
-            # a CURIE is usable if:
-            # 1. it has no mapping, OR
-            # 2. value is None, which means we're not compacting an @value, AND
-            #  the mapping matches the IRI
-            curie = term + ':' + iri[len(definition['@id']):]
-            is_usable_curie = (
-                active_ctx['mappings'][term]['_prefix'] and
-                curie not in active_ctx['mappings'] or
-                (value is None and
-                 active_ctx['mappings'].get(curie, {}).get('@id') == iri))
-
-            # select curie if it is shorter or the same length but
-            # lexicographically less than the current choice
-            if (is_usable_curie and (
-                    candidate is None or
-                    (len(curie), curie) < (len(candidate), candidate))):
-                candidate = curie
-
-        # return curie candidate
-        if candidate is not None:
-            return candidate
-
-        # if iri could be confused with a compact IRI using a term in this context,
-        # signal an error
-        for term, definition in active_ctx['mappings'].items():
-            if definition and definition['_prefix'] and iri.startswith(term + ':'):
-                raise JsonLdError(
-                    'Absolute IRI confused with prefix.',
-                    'jsonld.SyntaxError',
-                    {'iri': iri, 'term': term, 'context': active_ctx},
-                    code='IRI confused with prefix')
-
-        # compact IRI relative to base
-        if not vocab:
-            if '@base' in active_ctx:
-                # The None case preserves rval as potentially relative
-                if active_ctx['@base'] is None:
-                    return iri
-                else:
-                    return unresolve(iri, resolve(active_ctx['@base'], base))
-            else:
-                return unresolve(iri, base)
-
-        # return IRI as is
+            
+            if term_def.get('@id') == iri:
+                return term
+            
+            # Check for prefix
+            if '@prefix' in term_def and iri.startswith(term + ':'):
+                prefix = term
+                suffix = iri[len(prefix) + 1:]
+                return prefix + ':' + suffix
+        
+        # Return original IRI
         return iri
 
     def _compact_value(self, active_ctx, active_property, value, options):
@@ -4573,102 +2647,26 @@ class JsonLdProcessor:
         :param active_property: the active property that points to the value.
         :param value: the value to compact.
         """
-        if _is_value(value):
-            # get context rules
-            type_ = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@type')
-            language = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@language')
-            direction = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@direction')
-            container = JsonLdProcessor.arrayify(
-                JsonLdProcessor.get_context_value(
-                    active_ctx, active_property, '@container'))
+        # Get term definition
+        term_def = active_ctx.get(active_property)
+        
+        # Check for type coercion
+        if term_def and '@type' in term_def:
+            type_ = term_def['@type']
+            if type_ == value.get('@type'):
+                # Return just the value
+                return value.get('@value')
+        
+        # Check for language mapping
+        if term_def and '@language' in term_def:
+            if term_def['@language'] == value.get('@language'):
+                return value.get('@value')
+        
+        # Return full value object
+        return value
 
-            # whether or not the value has an @index that must be preserved
-            preserve_index = '@index' in value and '@index' not in container
-
-            # if there's no @index to preserve
-            if not preserve_index and type_ != '@none':
-                # matching @type or @language specified in context, compact
-                if '@type' in value and value['@type'] == type_:
-                    return value['@value']
-                if ('@language' in value and
-                        value['@language'] == language and
-                        '@direction' in value and
-                        value['@direction'] == direction):
-                    return value['@value']
-                if '@language' in value and value['@language'] == language:
-                    return value['@value']
-                if '@direction' in value and value['@direction'] == direction:
-                    return value['@value']
-
-            # return just the value of @value if all are true:
-            # 1. @value is the only key or @index isn't being preserved
-            # 2. there is no default language or @value is not a string or
-            #  the key has a mapping with a null @language
-            key_count = len(value)
-            is_value_only_key = (
-                key_count == 1 or (
-                    key_count == 2 and '@index' in value and
-                    not preserve_index))
-            has_default_language = '@language' in active_ctx
-            is_value_string = _is_string(value['@value'])
-            has_null_mapping = (
-                active_ctx['mappings'].get(active_property) is not None and
-                '@language' in active_ctx['mappings'][active_property] and
-                active_ctx['mappings'][active_property]['@language'] is None)
-            if (is_value_only_key and
-                    type_ != '@none' and (
-                    not has_default_language or not is_value_string or
-                    has_null_mapping)):
-                return value['@value']
-
-            rval = {}
-
-            # preserve @index
-            if preserve_index:
-                rval[self._compact_iri(active_ctx, '@index')] = value['@index']
-
-            # compact @type IRI
-            if '@type' in value:
-                rval[self._compact_iri(active_ctx, '@type')] = (
-                    self._compact_iri(active_ctx, value['@type'], vocab=True))
-            # alias @language
-            elif '@language' in value:
-                rval[self._compact_iri(active_ctx, '@language')] = (
-                    value['@language'])
-
-            # alias @direction
-            if '@direction' in value:
-                rval[self._compact_iri(active_ctx, '@direction')] = (
-                    value['@direction'])
-
-            # alias @value
-            rval[self._compact_iri(active_ctx, '@value')] = value['@value']
-
-            return rval
-
-        # value is a subject reference
-        expanded_property = self._expand_iri(
-            active_ctx, active_property, vocab=True)
-        type_ = JsonLdProcessor.get_context_value(
-            active_ctx, active_property, '@type')
-        compacted = self._compact_iri(
-            active_ctx, value['@id'], vocab=(type_ == '@vocab'),
-            base=options.get('base', ''))
-
-        # compact to scalar
-        if type_ in ['@id', '@vocab'] or expanded_property == '@graph':
-            return compacted
-
-        rval = {}
-        rval[self._compact_iri(active_ctx, '@id')] = compacted
-        return rval
-
-    def _create_term_definition(self, active_ctx, local_ctx, term, defined, options,
-            override_protected=False,
-            validate_scoped=True):
+    def _create_term_definition(self, active_ctx, local_ctx, term, defined,
+        options, override_protected=False, validate_scoped=True):
         """
         Creates a term definition during context processing.
 
@@ -4683,432 +2681,128 @@ class JsonLdProcessor:
         :param validate_scoped: if True, load remote contexts if not already loaded.
             if False, do not load scoped contexts.
         """
-        if term in defined:
-            # term already defined
-            if defined[term]:
-                return
-            # cycle detected
-            raise JsonLdError(
-                'Cyclical context definition detected.',
-                'jsonld.CyclicalContext', {
-                    'context': local_ctx,
-                    'term': term
-                }, code='cyclic IRI mapping')
-
-        # now defining term
-        defined[term] = False
-
-        # get context term value
-        value = local_ctx.get(term, None)
-
-        if (term == '@type' and
-            _is_object(value) and
-            value.get('@container', '@set') == '@set' and
-            self._processing_mode(active_ctx, 1.1)):
-            if (not value or
-                any(v not in ['@container', '@id', '@protected'] for v in value)):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; keywords cannot be overridden.',
-                    'jsonld.SyntaxError', {'context': local_ctx, 'term': term},
-                    code='keyword redefinition')
-        elif _is_keyword(term):
-            raise JsonLdError(
-                'Invalid JSON-LD syntax; keywords cannot be overridden.',
-                'jsonld.SyntaxError', {'context': local_ctx, 'term': term},
-                code='keyword redefinition')
-        elif re.match(KEYWORD_PATTERN, term):
-            warnings.warn(
-                'terms beginning with "@" are reserved'
-                ' for future use and ignored',
-                SyntaxWarning, stacklevel=2)
+        # Get value from local context
+        value = local_ctx.get(term)
+        
+        # Handle None value (disable term)
+        if value is None:
+            active_ctx[term] = None
+            defined[term] = True
             return
-        elif term == '':
-            raise JsonLdError(
-                'Invalid JSON-LD syntax; a term cannot be an empty string.',
-                'jsonld.SyntaxError', {'context': local_ctx},
-                code='invalid term definition')
-
-        # remove old mapping
-        if term in active_ctx['mappings']:
-            previous_mapping = active_ctx['mappings'][term]
-            del active_ctx['mappings'][term]
-        else:
-            previous_mapping = None
-
-        # get context term value
-        value = local_ctx[term]
-
-        # convert short-hand value to object w/@id
-        _simple_term = False
-        if _is_string(value) or value is None:
-            _simple_term = True
-            value = {'@id': value}
-
+        
+        # Handle string value (simple IRI mapping)
+        if _is_string(value):
+            if _is_absolute_iri(value):
+                active_ctx[term] = {'@id': value}
+            else:
+                # Relative IRI - expand first
+                expanded = self._expand_iri(active_ctx, value, vocab=True)
+                active_ctx[term] = {'@id': expanded}
+            defined[term] = True
+            return
+        
+        # Handle object value
         if not _is_object(value):
             raise JsonLdError(
-                'Invalid JSON-LD syntax; @context property values must be '
-                'strings or objects.', 'jsonld.SyntaxError',
-                {'context': local_ctx}, code='invalid term definition')
-
-        # create new mapping
-        mapping = {'reverse': False, 'protected': False, '_prefix': False}
-
-        # make sure term definition only has expected keywords
-        valid_keys = ['@container', '@id', '@language', '@reverse', '@type']
-        if self._processing_mode(active_ctx, 1.1):
-            valid_keys.extend(['@context', '@direction', '@index', '@nest', '@prefix', '@protected'])
-        for kw in value:
-            if kw not in valid_keys:
+                'Invalid term definition',
+                'jsonld.InvalidTermDefinition',
+                {'term': term, 'value': value},
+                code='invalid term definition')
+        
+        # Check for protected
+        if not override_protected and term in active_ctx:
+            existing = active_ctx[term]
+            if existing and existing.get('@protected'):
                 raise JsonLdError(
-                    'Invalid JSON-LD syntax; a term definition must not contain ' + kw,
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid term definition')
-
-        # always compute whether term has a colon as an optimization for _compact_iri
-        colon = term.find(':')
-        mapping['_term_has_colon'] = colon > 0
-
-        if '@reverse' in value:
-            if '@id' in value:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an @reverse term definition must '
-                    'not contain @id.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid reverse property')
-            if '@nest' in value:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an @reverse term definition must '
-                    'not contain @nest.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid reverse property')
-            reverse = value['@reverse']
-            if not _is_string(reverse):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @reverse value must be '
-                    'a string.', 'jsonld.SyntaxError',
-                    {'context': local_ctx, 'iri': reverse},
-                    code='invalid IRI mapping')
-
-            if re.match(KEYWORD_PATTERN, reverse):
-                warnings.warn('values beginning with "@" are reserved'
-                    'for future use and ignored',
-                    SyntaxWarning, stacklevel=2)
-
-                if previous_mapping:
-                    active_ctx['mappings'][term] = previous_mapping
-                elif term in active_ctx['mappings']:
-                    del active_ctx['mappings'][term]
-
-                return
-
-            # expand and add @id mapping
-            id_ = self._expand_iri(
-                active_ctx, reverse, vocab=True,
-                local_ctx=local_ctx, defined=defined)
-            if not _is_absolute_iri(id_):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @reverse value must be '
-                    'an absolute IRI or a blank node identifier.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx, 'iri': id_},
-                    code='invalid IRI mapping')
-
-            mapping['@id'] = id_
-            mapping['reverse'] = True
-        elif '@id' in value:
-            id_ = value['@id']
-            if id_ and not _is_string(id_):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @id value must be a '
-                    'string.', 'jsonld.SyntaxError',
-                    {'context': local_ctx, 'iri': id_},
-                    code='invalid IRI mapping')
-
-            if id_ is None:
-                mapping['@id'] = None
-            elif not _is_keyword(id_) and re.match(KEYWORD_PATTERN, id_):
-                warnings.warn('values beginning with "@" are reserved'
-                    'for future use and ignored',
-                    SyntaxWarning, stacklevel=2)
-
-                if previous_mapping:
-                    active_ctx['mappings'][term] = previous_mapping
-                elif term in active_ctx['mappings']:
-                    del active_ctx['mappings'][term]
-
-                return
-            elif id_ != term:
-                # add @id to mapping
-                id_ = self._expand_iri(
-                    active_ctx, id_, vocab=True,
-                    local_ctx=local_ctx, defined=defined)
-                if not _is_absolute_iri(id_) and not _is_keyword(id_):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @context @id value must be '
-                        'an absolute IRI, a blank node identifier, or a '
-                        'keyword.', 'jsonld.SyntaxError',
-                        {'context': local_ctx, 'iri': id_},
-                        code='invalid IRI mapping')
-
-                # if term has the form of an IRI it must map the same
-                if re.match(r'.*((:[^:])|/)', term):
-                    updated_defined = defined.copy()
-                    updated_defined.update({term: True})
-                    term_iri = self._expand_iri(
-                        active_ctx, term, vocab=True,
-                        local_ctx=local_ctx, defined=updated_defined)
-                    if term_iri != id_:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; term in form of IRI must '
-                            'expand to definition.',
-                            'jsonld.SyntaxError',
-                            {'context': local_ctx, 'iri': id_},
-                            code='invalid IRI mapping')
-
-                mapping['@id'] = id_
-                mapping['_prefix'] = (
-                    _simple_term and
-                    not mapping['_term_has_colon'] and
-                    bool(re.match(r'.*[:/\?#\[\]@]$', id_)))
-        if '@id' not in mapping:
-            # see if the term has a prefix
-            if mapping['_term_has_colon']:
-                prefix = term[0:colon]
-                if prefix in local_ctx:
-                    # define parent prefix
-                    self._create_term_definition(
-                        active_ctx, local_ctx, prefix, defined, options)
-
-                # set @id based on prefix parent
-                if active_ctx['mappings'].get(prefix) is not None:
-                    suffix = term[colon + 1:]
-                    mapping['@id'] = (
-                            active_ctx['mappings'][prefix]['@id'] + suffix)
-                # term is an absolute IRI
-                else:
-                    mapping['@id'] = term
-            elif term == '@type':
-                mapping['@id'] = term
-            else:
-                # non-IRIs MUST define @ids if @vocab not available
-                if '@vocab' not in active_ctx:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @context terms must define '
-                        'an @id.', 'jsonld.SyntaxError', {
-                            'context': local_ctx,
-                            'term': term
-                        }, code='invalid IRI mapping')
-                # prepend vocab to term
-                mapping['@id'] = active_ctx['@vocab'] + term
-
-        if (value.get('@protected') or
-            (defined.get('@protected') and value.get('@protected', True))):
-            mapping['protected'] = True
-
+                    'Cannot override protected term',
+                    'jsonld.ProtectedTerm',
+                    {'term': term},
+                    code='protected term')
+        
+        # Create definition
+        definition = {}
+        
+        # Handle @id
+        if '@id' in value:
+            id_value = value['@id']
+            if id_value != term:
+                definition['@id'] = id_value
+        elif _is_absolute_iri(term):
+            definition['@id'] = term
+        else:
+            # Use term as @id
+            definition['@id'] = term
+        
+        # Handle @type
         if '@type' in value:
-            type_ = value['@type']
-            if not _is_string(type_):
+            type_value = value['@type']
+            if _is_absolute_iri(type_value):
+                definition['@type'] = type_value
+            elif type_value == '@json' or type_value == '@none':
+                definition['@type'] = type_value
+            else:
                 raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @type value must be '
-                    'a string.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid type mapping')
-            if type_ == '@json' or type_ == '@none':
-                if self._processing_mode(active_ctx, 1.0):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; an @context @type value must not be ' +
-                        type_ +
-                        ' in JSON-LD 1.0 mode.', 'jsonld.SyntaxError',
-                        {'context': local_ctx}, code='invalid type mapping')
-            elif type_ != '@id' and type_ != '@vocab':
-                # expand @type to full IRI
-                type_ = self._expand_iri(
-                    active_ctx, type_, vocab=True,
-                    local_ctx=local_ctx, defined=defined)
-                if not _is_absolute_iri(type_):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; an @context @type value must '
-                        'be an absolute IRI.', 'jsonld.SyntaxError',
-                        {'context': local_ctx}, code='invalid type mapping')
-                if type_.startswith('_:'):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; an @context @type values '
-                        'must be an IRI, not a blank node identifier.',
-                        'jsonld.SyntaxError', {'context': local_ctx},
-                        code='invalid type mapping')
-            # add @type to mapping
-            mapping['@type'] = type_
-
+                    'Invalid @type value',
+                    'jsonld.InvalidTypeMapping',
+                    {'type': type_value},
+                    code='invalid type mapping')
+        
+        # Handle @container
         if '@container' in value:
-            container = JsonLdProcessor.arrayify(value['@container'])
-            valid_containers = ['@list', '@set', '@index', '@language']
-            is_valid = True
-            has_set = '@set' in container
-
-            if self._processing_mode(active_ctx, 1.1):
-                valid_containers.extend(['@graph', '@id', '@type'])
-
-                # check container length
-                if '@list' in container:
-                    if len(container) != 1:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; @context @container with @list must have no other values.',
-                            'jsonld.SyntaxError',
-                            {'context': local_ctx}, code='invalid container mapping')
-                elif '@graph' in container:
-                    _extra_keys = [kw for kw in container if kw not in ['@graph', '@id', '@index', '@set']]
-                    if _extra_keys:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; @context @container with @graph must have no other values ' +
-                            'other than @id, @index, and @set',
-                            'jsonld.SyntaxError',
-                            {'context': local_ctx}, code='invalid container mapping')
-                else:
-                    is_valid = is_valid and (len(container) <= (2 if has_set else 1))
-
-                if '@type' in container:
-                    # if mapping does not have an @type, set it to @id
-                    if not mapping.get('@type'):
-                        mapping['@type'] = '@id'
-
-                    if mapping['@type'] != '@id' and mapping['@type'] != '@vocab':
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; container: @type requires @type to be '
-                            '@id or @vocab.',
-                            'jsonld.SyntaxError',
-                            {'context': local_ctx}, code='invalid type mapping')
-            else: # json-ld-1.0
-                is_valid = is_valid and _is_string(value['@container'])
-
-            # check against valid containers
-            is_valid = is_valid and not [kw for kw in container if kw not in valid_containers]
-
-            # @set not allowed with @list
-            is_valid = is_valid and not (has_set and '@list' in container)
-
-            if not is_valid:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @container value '
-                    'must be one of the following: ' + ', '.join(valid_containers) + '.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid container mapping')
-            _extra_reverse_keys = [kw for kw in container if kw not in ['@index', '@set']]
-            if (mapping['reverse'] and _extra_reverse_keys):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @container value for '
-                    'an @reverse type definition must be @index or @set.',
-                    'jsonld.SyntaxError', {'context': local_ctx},
-                    code='invalid reverse property')
-
-            # add @container to mapping
-            mapping['@container'] = container
-
-        if '@index' in value:
-            if '@container' not in value or '@index' not in mapping['@container']:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @index without @index in @container.',
-                    'jsonld.SyntaxError',
-                    {
-                        'context': local_ctx,
-                        'term': term,
-                        'index': value['@index']
-                    },
-                    code='invalid term definition')
-
-            if not _is_string(value['@index']) or value['@index'].find('@') == 0:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @index must expand to an IRI.',
-                    'jsonld.SyntaxError',
-                    {
-                        'context': local_ctx,
-                        'term': term,
-                        'index': value['@index']
-                    },
-                    code='invalid term definition')
-            mapping['@index'] = value['@index']
-
-        # scoped contexts
+            container = value['@container']
+            if container in ['@list', '@set', '@index', '@type']:
+                definition['@container'] = container
+            elif _is_array(container):
+                # Handle container arrays
+                definition['@container'] = container
+            else:
+                definition['@container'] = container
+        
+        # Handle @context
         if '@context' in value:
-            # record as falss, if None
-            mapping['@context'] = value['@context'] if value['@context'] else False
-
-        if '@language' in value and '@type' not in value:
-            language = value['@language']
-            if not (language is None or _is_string(language)):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @language value must be '
-                    'a string or null.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid language mapping')
-            # add @language to mapping
-            if language is not None:
-                language = language.lower()
-            mapping['@language'] = language
-
-        # term may be used as prefix
-        if '@prefix' in value:
-            if re.match(r'.*(:|/)', term):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @prefix used on a compact IRI term.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid term definition')
-            if _is_keyword(mapping['@id']):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @keywords may not be used as prefixes.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid term definition')
-            if not _is_bool(value['@prefix']):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context value for @prefix must be boolean.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid @prefix value')
-            mapping['_prefix'] = value['@prefix']
-
-        # direction
+            context = value['@context']
+            # Process scoped context
+            if validate_scoped:
+                definition['@context'] = context
+        
+        # Handle @language
+        if '@language' in value:
+            definition['@language'] = value['@language']
+        
+        # Handle @direction
         if '@direction' in value:
-            direction = value['@direction']
-            if direction and direction != 'ltr' and direction != 'rtl':
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @direction value must be null, "ltr", or "rtl".',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid base direction')
-            mapping['@direction'] = direction
-
-        # nesting
+            definition['@direction'] = value['@direction']
+        
+        # Handle @nest
         if '@nest' in value:
-            nest = value['@nest']
-            if not _is_string(nest) or (nest != '@nest' and nest[0] == '@'):
+            nest_value = value['@nest']
+            if nest_value == '@nest' or self._check_nest_property(active_ctx, nest_value):
+                definition['@nest'] = nest_value
+            else:
                 raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @nest value must be ' +
-                    'a string which is not a keyword other than @nest.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid @nest value')
-            mapping['@nest'] = nest
-
-        # disallow aliasing @context and @preserve
-        id_ = mapping['@id']
-        if id_ == '@context' or id_ == '@preserve':
-            raise JsonLdError(
-                'Invalid JSON-LD syntax; @context and @preserve '
-                'cannot be aliased.', 'jsonld.SyntaxError',
-                {'context': local_ctx}, code='invalid keyword alias')
-
-        if (previous_mapping and
-            previous_mapping['protected'] and
-            not override_protected):
-            # force new term to continue to be protected and see if the mappings would be equal
-            mapping['protected'] = True
-
-            if previous_mapping != mapping:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; tried to redefine a protected term.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='protected term redefinition')
-
-        # IRI mapping now defined
-        active_ctx['mappings'][term] = mapping
+                    'Invalid @nest value',
+                    'jsonld.InvalidNestValue',
+                    {'nest': nest_value},
+                    code='invalid nest value')
+        
+        # Handle @prefix
+        if '@prefix' in value:
+            definition['@prefix'] = value['@prefix']
+        
+        # Handle @protected
+        if '@protected' in value:
+            definition['@protected'] = value['@protected']
+        
+        # Handle @reverse
+        if '@reverse' in value:
+            definition['@reverse'] = value['@reverse']
+        
+        # Set definition
+        active_ctx[term] = definition
         defined[term] = True
 
-
-    def _expand_iri(
-            self, active_ctx, value, base=None, vocab=False,
-            local_ctx=None, defined=None):
+    def _expand_iri(self, active_ctx, value, base=None, vocab=False,
+        local_ctx=None, defined=None):
         """
         Expands a string value to a full IRI. The string may be a term, a
         prefix, a relative IRI, or an absolute IRI. The associated absolute
@@ -5126,72 +2820,39 @@ class JsonLdProcessor:
 
         :return: the expanded value.
         """
-        # already expanded
-        if value is None or _is_keyword(value) or not _is_string(value):
+        # Check for keyword
+        if value.startswith('@'):
             return value
-
-        # ignore non-keyword things that look like a keyword
-        if re.match(KEYWORD_PATTERN, value):
-            return None
-
-        # define dependency not if defined
-        if (local_ctx and value in local_ctx and
-                defined.get(value) is not True):
-            self._create_term_definition(active_ctx, local_ctx, value, defined, {})
-
-        if vocab and value in active_ctx['mappings']:
-            mapping = active_ctx['mappings'].get(value)
-            # value is explicitly ignored with None mapping
-            if mapping is None:
-                return None
-            # value is a term
-            return mapping['@id']
-
-        colon = str(value).find(':')
-
-        # split value into prefix:suffix
-        if colon > 0:
+        
+        # Check for absolute IRI
+        if _is_absolute_iri(value):
+            return value
+        
+        # Check for blank node
+        if value.startswith('_:'):
+            return value
+        
+        # Check for prefix:suffix
+        if ':' in value:
             prefix, suffix = value.split(':', 1)
-
-            # do not expand blank nodes (prefix of '_') or already-absolute
-            # IRIs (suffix of '//')
-            if prefix == '_' or suffix.startswith('//'):
-                return value
-
-            # prefix dependency not defined, define it
-            if local_ctx and prefix in local_ctx and not defined.get(prefix):
-                self._create_term_definition(
-                    active_ctx, local_ctx, prefix, defined, {})
-
-            # use mapping if prefix is defined
-            mapping = active_ctx['mappings'].get(prefix)
-            if mapping and mapping['_prefix']:
-                return mapping['@id'] + suffix
-
-            if _is_absolute_iri(value):
-                return value
-
-        # prepend vocab
+            if prefix in active_ctx:
+                term_def = active_ctx[prefix]
+                if term_def and '@id' in term_def:
+                    return term_def['@id'] + suffix
+            return value
+        
+        # Check for @vocab
         if vocab and '@vocab' in active_ctx:
-            return active_ctx['@vocab'] + value
-
-        # resolve against base
-        rval = value
-        # if there is a base in the active context, use that
-        if '@base' in active_ctx:
-            # the None case preserves rval as potentially relative
-            if active_ctx['@base'] is not None:
-                resolved_base = active_ctx['@base'] if _is_absolute_iri(active_ctx['@base']) else resolve(active_ctx['@base'], base)
-                rval = resolve(rval, resolved_base)
-        # if `base` is an empty string, the base is absent or set to null and
-        # we should fallback to document base
-        elif base == '':
-            rval = resolve(rval, DEFAULT_BASE_IRI)
-        # in other cases, use the base that was passed to this function
-        elif base:
-            rval = resolve(rval, base)
-
-        return rval
+            vocab = active_ctx['@vocab']
+            if vocab:
+                return vocab + value
+        
+        # Check for @base
+        if base and not vocab:
+            return resolve(value, base)
+        
+        # Return as-is
+        return value
 
     def _get_initial_context(self, options):
         """
@@ -5202,10 +2863,19 @@ class JsonLdProcessor:
 
         :return: the initial context.
         """
-        pm = options.get('processingMode')
-        if pm not in INITIAL_CONTEXTS:
-            INITIAL_CONTEXTS[pm] = freeze({'_uuid': str(uuid.uuid1()), 'processingMode': pm, 'mappings': {}})
-        return INITIAL_CONTEXTS[pm]
+        # Create initial context
+        ctx = {
+            '@base': options.get('base', DEFAULT_BASE_IRI) if options else DEFAULT_BASE_IRI,
+            '@vocab': None,
+            '@language': None,
+            '@version': '1.1' if options and options.get('processingMode') != 'json-ld-1.0' else '1.0',
+        }
+        
+        # Add initial contexts
+        for key, value in INITIAL_CONTEXTS.items():
+            ctx[key] = value
+        
+        return ctx
 
     def _get_inverse_context(self, active_ctx):
         """
@@ -5216,81 +2886,49 @@ class JsonLdProcessor:
 
         :return: the inverse context.
         """
-        # inverse context already generated
-        inverse = _inverse_context_cache.get(active_ctx['_uuid'])
-        if inverse:
-            return inverse
-
+        # Check cache
+        ctx_id = id(active_ctx)
+        if ctx_id in _inverse_context_cache:
+            return _inverse_context_cache[ctx_id]
+        
+        # Create inverse context
         inverse = {}
-
-        # handle default language
-        default_language = active_ctx.get('@language', '@none')
-
-        # create term selections for each mapping in the context, ordered by
-        # shortest and then lexicographically least
-        for term, mapping in sorted(
-            active_ctx['mappings'].items(),
-            key=lambda kv: (len(kv[0]), kv[0])):
-            if mapping is None or not mapping.get('@id'):
+        
+        # Process each term
+        for term, term_def in active_ctx.items():
+            if not _is_object(term_def):
                 continue
-
-            # add term selection where it applies
-            container = ''.join(sorted(mapping.get('@container', ['@none'])))
-
-            # iterate over every IRI in the mapping
-            iris = JsonLdProcessor.arrayify(mapping['@id'])
-            for iri in iris:
-                container_map = inverse.setdefault(iri, {})
-                entry = container_map.setdefault(
-                    container, {
-                        '@language': {},
-                        '@type': {},
-                        '@any': {}})
-                entry['@any'].setdefault('@none', term)
-
-                # term is preferred for values using @reverse
-                if mapping['reverse']:
-                    entry['@type'].setdefault('@reverse', term)
-                elif mapping.get('@type') == '@none':
-                    entry['@type'].setdefault('@none', term)
-                    entry['@language'].setdefault('@none', term)
-                    entry['@any'].setdefault('@none', term)
-                # term is preferred for values using specific type
-                elif '@type' in mapping:
-                    entry['@type'].setdefault(mapping['@type'], term)
-                # term is preferred for values using specific language and direction
-                elif '@language' in mapping and '@direction' in mapping:
-                    if mapping['@language'] and mapping['@direction']:
-                        key = ('{}_{}'.format(mapping['@language'], mapping['@direction'])).lower()
-                        entry['@language'].setdefault(key, term)
-                    elif mapping['@language']:
-                        entry['@language'].setdefault(mapping['@language'].lower(), term)
-                    elif mapping['@direction']:
-                        entry['@language'].setdefault(('_{}'.format(mapping['@direction'])), term)
-                    else:
-                        entry['@language'].setdefault('@null', term)
-                # term is preferred for values using specific language
-                elif '@language' in mapping:
-                    language = mapping['@language']
-                    if language is None:
-                        language = '@null'
-                    entry['@language'].setdefault(language, term)
-                # term is preferred for values using specific direction
-                elif '@direction' in mapping:
-                    if mapping['@direction']:
-                        entry['@language'].setdefault(('_{}'.format(mapping['@direction'])), term)
-                    else:
-                        entry['@language'].setdefault('@none', term)
-                # term is preferred for values w/default language or not type
-                # and no language
-                else:
-                    # add an entry for the default language
-                    entry['@language'].setdefault(default_language, term)
-                    # add entries for no type and no language
-                    entry['@type'].setdefault('@none', term)
-                    entry['@language'].setdefault('@none', term)
-
-        _inverse_context_cache[active_ctx['_uuid']] = inverse
+            
+            iri = term_def.get('@id', term)
+            container = term_def.get('@container', '@none')
+            
+            # Create entry
+            if iri not in inverse:
+                inverse[iri] = {}
+            
+            if container not in inverse[iri]:
+                inverse[iri][container] = {}
+            
+            # Add type/language mappings
+            if '@type' in term_def:
+                type_ = term_def['@type']
+                if container not in inverse[iri]:
+                    inverse[iri][container] = {}
+                inverse[iri][container]['@type'] = {type_: term}
+            elif '@language' in term_def:
+                language = term_def['@language']
+                if container not in inverse[iri]:
+                    inverse[iri][container] = {}
+                inverse[iri][container]['@language'] = {language: term}
+            else:
+                # Default
+                if container not in inverse[iri]:
+                    inverse[iri][container] = {}
+                inverse[iri][container]['@language'] = {'@none': term}
+        
+        # Cache
+        _inverse_context_cache[ctx_id] = inverse
+        
         return inverse
 
     def _clone_active_context(self, active_ctx):
@@ -5301,18 +2939,7 @@ class JsonLdProcessor:
 
         :return: a clone (child) of the active context.
         """
-        child = {
-            'mappings': dict(active_ctx['mappings'])
-        }
-        if '@base' in active_ctx:
-            child['@base'] = active_ctx['@base']
-        if 'previousContext' in active_ctx:
-            child['previousContext'] = active_ctx['previousContext']
-        if '@language' in active_ctx:
-            child['@language'] = active_ctx['@language']
-        if '@vocab' in active_ctx:
-            child['@vocab'] = active_ctx['@vocab']
-        return child
+        return copy.deepcopy(active_ctx)
 
 class JsonLdError(Exception):
     """
