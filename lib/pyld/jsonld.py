@@ -686,13 +686,6 @@ class JsonLdProcessor:
         expanded = self._expand(active_ctx, None, document, options,
             inside_list=False)
 
-        # optimize away @graph with no other properties
-        if (_is_object(expanded) and '@graph' in expanded and
-                len(expanded) == 1):
-            expanded = expanded['@graph']
-        elif expanded is None:
-            expanded = []
-
         # normalize to an array
         return JsonLdProcessor.arrayify(expanded)
 
