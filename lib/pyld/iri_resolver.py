@@ -146,13 +146,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
             )
         return base_iri
 
-    # If the value starts with a query character, concat directly (strip existing query)
-    if relative_iri.startswith("?"):
-        base_query_pos = base_iri.find("?")
-        if base_query_pos > 0:
-            base_iri = base_iri[:base_query_pos]
-        return base_iri + relative_iri
-
     # If the value starts with a fragment character, concat directly
     if relative_iri.startswith("#"):
         return base_iri + relative_iri
@@ -200,10 +193,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
                 )
     else:
         base_slash_after_colon_pos = base_iri.find("/", base_colon_pos + 1)
-        if base_slash_after_colon_pos < 0:
-            return base_scheme + remove_dot_segments_of_path(
-                relative_iri, value_colon_pos
-            )
 
     # If relative starts with '/', append after base authority
     if relative_iri.startswith("/"):
@@ -211,17 +200,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
 
     base_path = base_iri[base_slash_after_colon_pos:]
     last_slash = base_path.rfind("/")
-
-    # Ignore everything after last '/' in base path
-    if last_slash >= 0 and last_slash < len(base_path) - 1:
-        base_path = base_path[: last_slash + 1]
-        if (
-            relative_iri.startswith(".")
-            and not relative_iri.startswith("..")
-            and not relative_iri.startswith("./")
-            and len(relative_iri) > 2
-        ):
-            relative_iri = relative_iri[1:]
 
     relative_iri = base_path + relative_iri
     relative_iri = remove_dot_segments(relative_iri)
