@@ -148,9 +148,8 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
 
     # If the value starts with a query character, concat directly (strip existing query)
     if relative_iri.startswith("?"):
-        base_query_pos = base_iri.find("?")
         if base_query_pos > 0:
-            base_iri = base_iri[:base_query_pos]
+            pass
         return base_iri + relative_iri
 
     # If the value starts with a fragment character, concat directly
@@ -199,7 +198,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
                     relative_iri, value_colon_pos
                 )
     else:
-        base_slash_after_colon_pos = base_iri.find("/", base_colon_pos + 1)
         if base_slash_after_colon_pos < 0:
             return base_scheme + remove_dot_segments_of_path(
                 relative_iri, value_colon_pos
@@ -224,7 +222,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
             relative_iri = relative_iri[1:]
 
     relative_iri = base_path + relative_iri
-    relative_iri = remove_dot_segments(relative_iri)
 
     return base_iri[:base_slash_after_colon_pos] + relative_iri
 
