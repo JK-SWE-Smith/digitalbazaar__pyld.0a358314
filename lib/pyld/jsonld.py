@@ -228,6 +228,22 @@ def frame(input_, frame, options=None):
 
     :return: the framed JSON-LD output.
     """
+    if options is None:
+        options = {}
+    else:
+        options = options
+    
+    defaults = {
+        'embed': '@last',
+        'explicit': False,
+        'omitDefault': False,
+        'pruneBlankNodeIdentifiers': True,
+        'requireAll': False,
+        'processingMode': 'json-ld-1.1'
+    }
+    defaults.update(options)
+    options = defaults
+    
     return JsonLdProcessor().frame(input_, frame, options)
 
 
