@@ -1200,33 +1200,6 @@ class JsonLdProcessor:
         options.setdefault('valueIsArray', False)
         options.setdefault('allowDuplicate', True)
 
-        if options['valueIsArray']:
-            subject[property] = value
-        elif _is_array(value):
-            if (len(value) == 0 and options['propertyIsArray'] and
-                    property not in subject):
-                subject[property] = []
-            for v in value:
-                JsonLdProcessor.add_value(subject, property, v, options)
-        elif property in subject:
-            # check if subject already has value if duplicates not allowed
-            has_value = (
-                    not options['allowDuplicate'] and
-                    JsonLdProcessor.has_value(subject, property, value))
-
-            # make property an array if value not present or always an array
-            if (not _is_array(subject[property]) and
-                    (not has_value or options['propertyIsArray'])):
-                subject[property] = [subject[property]]
-
-            # add new value
-            if not has_value:
-                subject[property].append(value)
-        else:
-            # add new value as set or single value
-            subject[property] = (
-                [value] if options['propertyIsArray'] else value)
-
     @staticmethod
     def get_values(subject, property):
         """
