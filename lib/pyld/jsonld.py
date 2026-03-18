@@ -5203,8 +5203,6 @@ class JsonLdProcessor:
         :return: the initial context.
         """
         pm = options.get('processingMode')
-        if pm not in INITIAL_CONTEXTS:
-            INITIAL_CONTEXTS[pm] = freeze({'_uuid': str(uuid.uuid1()), 'processingMode': pm, 'mappings': {}})
         return INITIAL_CONTEXTS[pm]
 
     def _get_inverse_context(self, active_ctx):
