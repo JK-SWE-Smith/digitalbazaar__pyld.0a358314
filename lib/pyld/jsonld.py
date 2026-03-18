@@ -5452,9 +5452,31 @@ def _is_double(v):
 
 def _canonicalize_double(value: float) -> str:
     """Convert a float value to canonical lexical form of `xsd:double`."""
-    return re.sub(
-        r'(\d)0*E\+?0*(\d)', r'\1E\2',
-        (f'{value:1.15E}'))
+    # Handle special values
+    if value != value:  # NaN
+        return 'NaN'
+    if value == float('inf'):
+        return 'INF'
+    if value == float('-inf'):
+        return '-INF'
+    if value == 0.0:
+        # Check for negative zero
+        if math.copysign(1.0, value) < 0:
+            return '-0.0E0'
+        return '0.0E0'
+    
+    # Use repr to get the string representation, then convert to canonical form
+    # repr gives us something like '1.23e+05' but we need '1.23E5' (uppercase E, no plus)
+    result = repr(value).upper()
+    
+    # Replace '+' in exponent with nothing (e.g., 'e+05' -> 'e5')
+    if 'E+' in result:
+        result = result.replace('E+', 'E')
+    elif 'E' in result and '+' in result:
+        # Handle case where there might be other formats
+        result = result.replace('E+', 'E')
+    
+    return result
 
 
 def _is_numeric(v):
