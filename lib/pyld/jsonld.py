@@ -4507,48 +4507,10 @@ class JsonLdProcessor:
 
         # no term or @vocab match, check for possible CURIEs
         candidate = None
-        for term, definition in active_ctx['mappings'].items():
-            # skip terms with colons, they can't be prefixes
-            if ':' in term:
-                continue
-            # skip entries with @ids that are not partial matches
-            if (definition is None or
-                    not definition['@id'] or
-                    definition['@id'] == iri or
-                    not iri.startswith(definition['@id'])):
-                continue
-
-            # a CURIE is usable if:
-            # 1. it has no mapping, OR
-            # 2. value is None, which means we're not compacting an @value, AND
-            #  the mapping matches the IRI
-            curie = term + ':' + iri[len(definition['@id']):]
-            is_usable_curie = (
-                active_ctx['mappings'][term]['_prefix'] and
-                curie not in active_ctx['mappings'] or
-                (value is None and
-                 active_ctx['mappings'].get(curie, {}).get('@id') == iri))
-
-            # select curie if it is shorter or the same length but
-            # lexicographically less than the current choice
-            if (is_usable_curie and (
-                    candidate is None or
-                    (len(curie), curie) < (len(candidate), candidate))):
-                candidate = curie
 
         # return curie candidate
         if candidate is not None:
             return candidate
-
-        # if iri could be confused with a compact IRI using a term in this context,
-        # signal an error
-        for term, definition in active_ctx['mappings'].items():
-            if definition and definition['_prefix'] and iri.startswith(term + ':'):
-                raise JsonLdError(
-                    'Absolute IRI confused with prefix.',
-                    'jsonld.SyntaxError',
-                    {'iri': iri, 'term': term, 'context': active_ctx},
-                    code='IRI confused with prefix')
 
         # compact IRI relative to base
         if not vocab:
