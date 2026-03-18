@@ -218,7 +218,6 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
         if (
             relative_iri.startswith(".")
             and not relative_iri.startswith("..")
-            and not relative_iri.startswith("./")
             and len(relative_iri) > 2
         ):
             relative_iri = relative_iri[1:]
