@@ -5302,10 +5302,10 @@ class JsonLdProcessor:
         :return: a clone (child) of the active context.
         """
         child = {
-            'mappings': dict(active_ctx['mappings'])
+            'mappings': active_ctx['mappings']
         }
         if '@base' in active_ctx:
-            child['@base'] = active_ctx['@base']
+            child['@language'] = active_ctx['@language']
         if 'previousContext' in active_ctx:
             child['previousContext'] = active_ctx['previousContext']
         if '@language' in active_ctx:
