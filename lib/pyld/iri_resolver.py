@@ -229,7 +229,7 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
     return base_iri[:base_slash_after_colon_pos] + relative_iri
 
 
-def unresolve(absolute_iri: str, base_iri: str = ""):
+def unresolve(absolute_iri: str, base_iri: str=''):
     """
     Unresolves a given absolute IRI to an IRI relative to the given base IRI.
 
@@ -238,58 +238,79 @@ def unresolve(absolute_iri: str, base_iri: str = ""):
 
     :return: the relative IRI if relative to base, otherwise the absolute IRI.
     """
-    # skip IRI processing
-    if not base_iri:
+    # Parse both IRIs
+    parsed_absolute = urlparse(absolute_iri)
+    parsed_base = urlparse(base_iri)
+    
+    # Get scheme and authority (without default ports)
+    absolute_scheme = parsed_absolute.scheme
+    base_scheme = parsed_base.scheme
+    
+    absolute_authority = parse_authority(parsed_absolute)
+    base_authority = parse_authority(parsed_base)
+    
+    # If scheme or authority differs, return absolute IRI
+    if absolute_scheme != base_scheme or absolute_authority != base_authority:
         return absolute_iri
-
-    base = urlparse(base_iri)
-
-    if not base.scheme:
-        raise ValueError(
-            f"Found invalid baseIRI '{base_iri}' for value '{absolute_iri}'"
-        )
-
-    # compute authority (netloc) and strip default ports
-    base_authority = parse_authority(base)
-
-    rel = urlparse(absolute_iri)
-    # compute authority (netloc) and strip default ports
-    rel_authority = parse_authority(rel)
-
-    # schemes and network locations (authorities) don't match, don't alter IRI
-    if not (base.scheme == rel.scheme and base_authority == rel_authority):
-        return absolute_iri
-
-    # remove path segments that match (do not remove last segment unless there
-    # is a hash or query
-    base_segments = remove_dot_segments(base.path).split('/')
-    iri_segments = remove_dot_segments(rel.path).split('/')
-    last = 0 if (rel.fragment or rel.query) else 1
-    while (
-        len(base_segments)
-        and len(iri_segments) > last
-        and base_segments[0] == iri_segments[0]
-    ):
-        base_segments.pop(0)
-        iri_segments.pop(0)
-
-    # use '../' for each non-matching base segment
-    rval = ''
-    if len(base_segments):
-        # don't count the last segment (if it ends with '/' last path doesn't
-        # count and if it doesn't end with '/' it isn't a path)
-        base_segments.pop()
-        rval += '../' * len(base_segments)
-
-    # prepend remaining segments
-    rval += '/'.join(iri_segments)
-
-    # relative IRIs must not have the form of a keyword
-    if rval and rval[0] == '@':
-        rval = './' + rval
-
-    # build relative IRI using urlunparse with empty scheme/netloc
-    return urlunparse(('', '', rval, '', rel.query or '', rel.fragment or '')) or './'
+    
+    # Get paths
+    absolute_path = parsed_absolute.path
+    base_path = parsed_base.path
+    
+    # Handle empty paths
+    if not absolute_path:
+        absolute_path = '/'
+    if not base_path:
+        base_path = '/'
+    
+    # Ensure base_path ends with '/' to treat it as a directory
+    if not base_path.endswith('/'):
+        # Find the last slash to treat everything before it as a directory
+        last_slash = base_path.rfind('/')
+        if last_slash > 0:
+            base_path = base_path[:last_slash + 1]
+        else:
+            base_path = '/'
+    
+    # If paths are identical, return reference only (query + fragment)
+    if absolute_path == base_path:
+        relative_path = ''
+    else:
+        # Find common prefix
+        common_prefix_len = 0
+        min_len = min(len(absolute_path), len(base_path))
+        while common_prefix_len < min_len and absolute_path[common_prefix_len] == base_path[common_prefix_len]:
+            common_prefix_len += 1
+        
+        # Get the remaining parts
+        base_remaining = base_path[common_prefix_len:]
+        absolute_remaining = absolute_path[common_prefix_len:]
+        
+        # Count how many levels to go up from base
+        up_count = base_remaining.count('/')
+        
+        # Build relative path
+        if up_count > 0:
+            relative_path = '/'.join(['..'] * up_count)
+            if absolute_remaining:
+                if relative_path:
+                    relative_path += '/' + absolute_remaining.lstrip('/')
+                else:
+                    relative_path = absolute_remaining.lstrip('/')
+        else:
+            relative_path = absolute_remaining.lstrip('/')
+    
+    # Add query string and fragment
+    if parsed_absolute.query:
+        relative_path += '?' + parsed_absolute.query
+    if parsed_absolute.fragment:
+        relative_path += '#' + parsed_absolute.fragment
+    
+    # If relative path is empty, return './' (reference to current directory)
+    if not relative_path:
+        relative_path = './'
+    
+    return relative_path
 
 
 def parse_authority(parsed_iri: ParseResult) -> str:
