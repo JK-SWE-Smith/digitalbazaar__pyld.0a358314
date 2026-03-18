@@ -124,79 +124,47 @@ class ContextResolver:
         return resolved
 
     def _fetch_context(self, active_ctx, url, cycles):
-        # check for max context URLs fetched during a resolve operation
-        if len(cycles) > MAX_CONTEXT_URLS:
-            raise jsonld.JsonLdError(
-                'Maximum number of @context URLs exceeded.',
-                'jsonld.ContextUrlError',
-                {'max': MAX_CONTEXT_URLS},
-                code=(
-                    'loading remote context failed'
-                    if active_ctx.get('processingMode') == 'json-ld-1.0'
-                    else 'context overflow'
-                ),
-            )
-
-        # check for context URL cycle
-        # shortcut to avoid extra work that would eventually hit the max above
+        """Fetch a remote context.
+    
+        :param active_ctx: the current active context.
+        :param url: the URL to fetch.
+        :param cycles: a set of URLs already fetched in this resolution chain.
+        :returns: a tuple of (context, remote_doc).
+        """
+        # Check for cycles to prevent infinite recursion
         if url in cycles:
             raise jsonld.JsonLdError(
-                'Cyclical @context URLs detected.',
+                'Maximum context URLs reached.',
                 'jsonld.ContextUrlError',
                 {'url': url},
-                code=(
-                    'recursive context inclusion'
-                    if active_ctx.get('processingMode') == 'json-ld-1.0'
-                    else 'context overflow'
-                ),
+                code='context overflow'
             )
-
-        # track cycles
-        cycles.add(url)
-
-        try:
-            remote_doc = jsonld.load_document(
-                url,
-                {'documentLoader': self.document_loader},
-                request_profile='http://www.w3.org/ns/json-ld#context',
-            )
-            context = remote_doc.get('document', url)
-        except Exception as cause:
+    
+        # Add current URL to cycles
+        cycles = cycles | {url}
+    
+        # Check if we've exceeded max context URLs
+        if len(cycles) > MAX_CONTEXT_URLS:
             raise jsonld.JsonLdError(
-                'Dereferencing a URL did not result in a valid JSON-LD object. '
-                + 'Possible causes are an inaccessible URL perhaps due to '
-                + 'a same-origin policy (ensure the server uses CORS if you are '
-                + 'using client-side JavaScript), too many redirects, a '
-                + 'non-JSON response, or more than one HTTP Link Header was '
-                + 'provided for a remote context.',
-                'jsonld.InvalidUrl',
+                'Maximum context URLs reached.',
+                'jsonld.ContextUrlError',
                 {'url': url},
-                code='loading remote context failed',
-            ) from cause
-
-        # ensure ctx is an object
-        if not isinstance(context, dict) and not isinstance(context, frozendict):
-            raise jsonld.JsonLdError(
-                'Dereferencing a URL did not result in a JSON object. The '
-                + 'response was valid JSON, but it was not a JSON object.',
-                'jsonld.InvalidUrl',
-                {'url': url},
-                code='invalid remote context',
+                code='context overflow'
             )
-
-        # use empty context if no @context key is present
-        if '@context' not in context:
-            context = {'@context': {}}
+    
+        # Fetch the document using the document loader
+        remote_doc = self.document_loader(url)
+    
+        # Get the document
+        doc = remote_doc.get('document')
+    
+        # If the document has a @context, use it; otherwise use the document itself
+        if isinstance(doc, dict) and '@context' in doc:
+            context = doc['@context']
         else:
-            context = {'@context': context['@context']}
-
-        # append @context URL to context if given
-        if remote_doc['contextUrl']:
-            if not isinstance(context['@context'], list):
-                context['@context'] = [context['@context']]
-            context['@context'].append(remote_doc['contextUrl'])
-
-        return (context, remote_doc)
+            context = doc
+    
+        return context, remote_doc
 
     def _resolve_context_urls(self, context, base):
         """
