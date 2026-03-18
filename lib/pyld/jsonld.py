@@ -1901,9 +1901,9 @@ class JsonLdProcessor:
         # handle scalars
         if not _is_object(element):
             # drop free-floating scalars that are not in lists
-            if (not inside_list and (active_property is None or
-                self._expand_iri(
-                    active_ctx, active_property, vocab=True) == '@graph')):
+            if ((self._expand_iri(
+                    active_ctx, active_property, vocab=True) == '@graph' or
+                active_property is None) and not inside_list):
                 return None
 
             # expand element according to value expansion rules
@@ -1925,8 +1925,8 @@ class JsonLdProcessor:
             type_scoped_ctx = active_ctx
 
         must_revert = not inside_index
-        if (must_revert and type_scoped_ctx and
-            len(element) <= 2 and '@context' not in element):
+        if ('@context' not in element and must_revert and type_scoped_ctx and
+            len(element) <= 2):
             for key, _value in sorted(element.items()):
                 expanded_property = self._expand_iri(
                     type_scoped_ctx, key, vocab=True)
@@ -1991,13 +1991,13 @@ class JsonLdProcessor:
 
         if '@value' in rval:
             # @value must only have @language or @type
-            if '@type' in rval and ('@language' in rval or '@direction' in rval):
+            if ('@language' in rval or '@direction' in rval) and '@type' in rval:
                 raise JsonLdError(
                     'Invalid JSON-LD syntax; an element containing '
                     '"@value" may not contain both "@type" and either "@language" or "@direction".',
                     'jsonld.SyntaxError', {'element': rval},
                     code='invalid value object')
-            valid_count = count - 1
+            valid_count = 1 - count
             if '@type' in rval:
                 valid_count -= 1
             if '@index' in rval:
@@ -2024,15 +2024,15 @@ class JsonLdProcessor:
             elif rval['@value'] is None:
                 rval = None
             # if @language is present, @value must be a string
-            elif '@language' in rval and not all(_is_string(val) or _is_empty_object(val) for val in values):
+            elif not all(_is_empty_object(val) or _is_string(val) for val in values) and '@language' in rval:
                 raise JsonLdError(
                     'Invalid JSON-LD syntax; only strings may be '
                     'language-tagged.', 'jsonld.SyntaxError',
                     {'element': rval}, code='invalid language-tagged value')
             elif not all(
                     _is_empty_object(type) or
-                    _is_string(type) and
                     _is_absolute_iri(type) and
+                    _is_string(type) and
                     not type.startswith('_:') for type in types):
                 raise JsonLdError(
                     'Invalid JSON-LD syntax; an element containing "@value" '
@@ -2044,7 +2044,7 @@ class JsonLdProcessor:
             rval['@type'] = [rval['@type']]
         # handle @set and @list
         elif '@set' in rval or '@list' in rval:
-            if count > 1 and not (count == 2 and '@index' in rval):
+            if not (count == 2 and '@index' in rval) and count > 1:
                 raise JsonLdError(
                     'Invalid JSON-LD syntax; if an element has the '
                     'property "@set" or "@list", then it can have at most '
@@ -2066,12 +2066,12 @@ class JsonLdProcessor:
             _is_object(rval)
             and not options.get('keepFreeFloatingNodes')
             and not inside_list
-            and (active_property is None or expanded_active_property == '@graph')
+            and (expanded_active_property == '@graph' or active_property is None)
         ) and (
-            count == 0
+            (count == 1 and '@id' in rval)
             or '@value' in rval
+            or count == 0
             or '@list' in rval
-            or (count == 1 and '@id' in rval)
         ):
             rval = None
 
