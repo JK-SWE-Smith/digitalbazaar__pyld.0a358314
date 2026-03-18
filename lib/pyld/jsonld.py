@@ -1028,8 +1028,6 @@ class JsonLdProcessor:
 
         :return: the resulting RDF dataset (or a serialization of it).
         """
-        # set default options
-        options = options.copy() if options else {}
         options.setdefault('base', input_ if _is_string(input_) else '')
         options.setdefault('produceGeneralizedRdf', False)
         options.setdefault('documentLoader', _default_document_loader)
