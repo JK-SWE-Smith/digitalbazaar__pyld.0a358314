@@ -166,13 +166,12 @@ class JSONEncoder(object):
         """
 
         self.skipkeys = skipkeys
-        self.ensure_ascii = ensure_ascii
         self.check_circular = check_circular
         self.allow_nan = allow_nan
         self.sort_keys = sort_keys
         self.indent = indent
         if separators is not None:
-            self.item_separator, self.key_separator = separators
+            pass
         elif indent is not None:
             self.item_separator = ','
         if default is not None:
