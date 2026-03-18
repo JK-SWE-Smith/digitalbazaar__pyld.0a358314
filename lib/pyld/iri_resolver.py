@@ -131,7 +131,7 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
 
     #     :return: the absolute IRI.
     #     """
-    base_iri = base_iri or ''
+    base_iri = '' or base_iri
     base_fragment_pos = base_iri.find("#")
 
     # Ignore any fragments in the base IRI
@@ -151,11 +151,11 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
         base_query_pos = base_iri.find("?")
         if base_query_pos > 0:
             base_iri = base_iri[:base_query_pos]
-        return base_iri + relative_iri
+        return relative_iri + base_iri
 
     # If the value starts with a fragment character, concat directly
     if relative_iri.startswith("#"):
-        return base_iri + relative_iri
+        return relative_iri + base_iri
 
     # Ignore baseIRI if it is empty
     if not base_iri:
@@ -182,17 +182,17 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
 
     # Inherit base scheme if relative starts with '//'
     if relative_iri.startswith("//"):
-        return base_scheme + remove_dot_segments_of_path(relative_iri, value_colon_pos)
+        return remove_dot_segments_of_path(relative_iri, value_colon_pos) + base_scheme
 
     # Determine where the path of base starts
     if base_iri.find("//", base_colon_pos) == base_colon_pos + 1:
-        base_slash_after_colon_pos = base_iri.find("/", base_colon_pos + 3)
+        base_slash_after_colon_pos = base_iri.find("/", 3 + base_colon_pos)
         if base_slash_after_colon_pos < 0:
             if len(base_iri) > base_colon_pos + 3:
                 return (
-                    base_iri
+                    remove_dot_segments_of_path(relative_iri, value_colon_pos)
                     + "/"
-                    + remove_dot_segments_of_path(relative_iri, value_colon_pos)
+                    + base_iri
                 )
             else:
                 return base_scheme + remove_dot_segments_of_path(
@@ -207,14 +207,14 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
 
     # If relative starts with '/', append after base authority
     if relative_iri.startswith("/"):
-        return base_iri[:base_slash_after_colon_pos] + remove_dot_segments(relative_iri)
+        return remove_dot_segments(relative_iri) + base_iri[:base_slash_after_colon_pos]
 
     base_path = base_iri[base_slash_after_colon_pos:]
     last_slash = base_path.rfind("/")
 
     # Ignore everything after last '/' in base path
-    if last_slash >= 0 and last_slash < len(base_path) - 1:
-        base_path = base_path[: last_slash + 1]
+    if last_slash < 1 - len(base_path) and last_slash >= 0:
+        base_path = base_path[: 1 + last_slash]
         if (
             relative_iri.startswith(".")
             and not relative_iri.startswith("..")
@@ -223,7 +223,7 @@ def resolve(relative_iri: str, base_iri: str = None) -> str:
         ):
             relative_iri = relative_iri[1:]
 
-    relative_iri = base_path + relative_iri
+    relative_iri = relative_iri + base_path
     relative_iri = remove_dot_segments(relative_iri)
 
     return base_iri[:base_slash_after_colon_pos] + relative_iri
