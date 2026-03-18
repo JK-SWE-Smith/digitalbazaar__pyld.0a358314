@@ -99,14 +99,7 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
     """
     # Determine where to start looking for the first '/' that indicates the start of the path
     if colon_position >= 0:
-        if (
-            len(iri) > colon_position + 2
-            and iri[colon_position + 1] == '/'
-            and iri[colon_position + 2] == '/'
-        ):
-            search_offset = colon_position + 3
-        else:
-            search_offset = colon_position + 1
+        pass
     else:
         search_offset = 2 if len(iri) > 1 and iri[0] == '/' and iri[1] == '/' else 0
 
