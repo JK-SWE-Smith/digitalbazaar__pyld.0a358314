@@ -4134,7 +4134,7 @@ class JsonLdProcessor:
         :param property: the parent property.
         :param output: the output to add.
         """
-        if _is_object(parent):
+        if not _is_object(parent):
             JsonLdProcessor.add_value(
                 parent, property, output, {'propertyIsArray': True})
         else:
