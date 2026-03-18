@@ -4666,9 +4666,8 @@ class JsonLdProcessor:
         rval[self._compact_iri(active_ctx, '@id')] = compacted
         return rval
 
-    def _create_term_definition(self, active_ctx, local_ctx, term, defined, options,
-            override_protected=False,
-            validate_scoped=True):
+    def _create_term_definition(self, active_ctx, local_ctx, term, defined,
+        options, override_protected=False, validate_scoped=True):
         """
         Creates a term definition during context processing.
 
@@ -4683,426 +4682,221 @@ class JsonLdProcessor:
         :param validate_scoped: if True, load remote contexts if not already loaded.
             if False, do not load scoped contexts.
         """
-        if term in defined:
-            # term already defined
-            if defined[term]:
-                return
-            # cycle detected
-            raise JsonLdError(
-                'Cyclical context definition detected.',
-                'jsonld.CyclicalContext', {
-                    'context': local_ctx,
-                    'term': term
-                }, code='cyclic IRI mapping')
-
-        # now defining term
-        defined[term] = False
-
-        # get context term value
-        value = local_ctx.get(term, None)
-
-        if (term == '@type' and
-            _is_object(value) and
-            value.get('@container', '@set') == '@set' and
-            self._processing_mode(active_ctx, 1.1)):
-            if (not value or
-                any(v not in ['@container', '@id', '@protected'] for v in value)):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; keywords cannot be overridden.',
-                    'jsonld.SyntaxError', {'context': local_ctx, 'term': term},
-                    code='keyword redefinition')
-        elif _is_keyword(term):
-            raise JsonLdError(
-                'Invalid JSON-LD syntax; keywords cannot be overridden.',
-                'jsonld.SyntaxError', {'context': local_ctx, 'term': term},
-                code='keyword redefinition')
-        elif re.match(KEYWORD_PATTERN, term):
-            warnings.warn(
-                'terms beginning with "@" are reserved'
-                ' for future use and ignored',
-                SyntaxWarning, stacklevel=2)
+        # Check if term is already defined
+        if defined.get(term):
             return
-        elif term == '':
+    
+        # Mark term as being defined
+        defined[term] = False
+    
+        # Handle special keys that are not term definitions
+        # These are processed elsewhere in _process_context
+        if term in ('@version', '@protected', '@context', '@base', '@vocab', 
+                    '@language', '@direction', '@propagate', '@import', '@propagate',
+                    '_uuid', '@none'):
+            # These are handled elsewhere
+            return
+    
+        # Get the value for this term from local context
+        value = local_ctx.get(term)
+    
+        # Check for null (to remove a term)
+        if value is None:
+            # Check if term exists in active_ctx and is protected
+            mapping = active_ctx['mappings'].get(term)
+            if mapping and mapping.get('protected') and not override_protected:
+                raise JsonLdError(
+                    'Cannot override protected term.',
+                    'jsonld.SyntaxError',
+                    {'term': term},
+                    code='protected term')
+            # Remove the term mapping
+            if term in active_ctx['mappings']:
+                del active_ctx['mappings'][term]
+            defined[term] = True
+            return
+    
+        # Value must be a string (compact IRI) or an object
+        if not _is_string(value) and not _is_object(value):
             raise JsonLdError(
-                'Invalid JSON-LD syntax; a term cannot be an empty string.',
-                'jsonld.SyntaxError', {'context': local_ctx},
+                'Invalid JSON-LD syntax; @context term values must be '
+                'strings or objects.',
+                'jsonld.SyntaxError',
+                {'context': local_ctx, 'term': term},
                 code='invalid term definition')
-
-        # remove old mapping
-        if term in active_ctx['mappings']:
-            previous_mapping = active_ctx['mappings'][term]
-            del active_ctx['mappings'][term]
-        else:
-            previous_mapping = None
-
-        # get context term value
-        value = local_ctx[term]
-
-        # convert short-hand value to object w/@id
-        _simple_term = False
-        if _is_string(value) or value is None:
-            _simple_term = True
-            value = {'@id': value}
-
-        if not _is_object(value):
-            raise JsonLdError(
-                'Invalid JSON-LD syntax; @context property values must be '
-                'strings or objects.', 'jsonld.SyntaxError',
-                {'context': local_ctx}, code='invalid term definition')
-
-        # create new mapping
-        mapping = {'reverse': False, 'protected': False, '_prefix': False}
-
-        # make sure term definition only has expected keywords
-        valid_keys = ['@container', '@id', '@language', '@reverse', '@type']
-        if self._processing_mode(active_ctx, 1.1):
-            valid_keys.extend(['@context', '@direction', '@index', '@nest', '@prefix', '@protected'])
-        for kw in value:
-            if kw not in valid_keys:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; a term definition must not contain ' + kw,
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid term definition')
-
-        # always compute whether term has a colon as an optimization for _compact_iri
-        colon = term.find(':')
-        mapping['_term_has_colon'] = colon > 0
-
-        if '@reverse' in value:
-            if '@id' in value:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an @reverse term definition must '
-                    'not contain @id.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid reverse property')
-            if '@nest' in value:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; an @reverse term definition must '
-                    'not contain @nest.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid reverse property')
-            reverse = value['@reverse']
-            if not _is_string(reverse):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @reverse value must be '
-                    'a string.', 'jsonld.SyntaxError',
-                    {'context': local_ctx, 'iri': reverse},
-                    code='invalid IRI mapping')
-
-            if re.match(KEYWORD_PATTERN, reverse):
-                warnings.warn('values beginning with "@" are reserved'
-                    'for future use and ignored',
-                    SyntaxWarning, stacklevel=2)
-
-                if previous_mapping:
-                    active_ctx['mappings'][term] = previous_mapping
-                elif term in active_ctx['mappings']:
-                    del active_ctx['mappings'][term]
-
-                return
-
-            # expand and add @id mapping
-            id_ = self._expand_iri(
-                active_ctx, reverse, vocab=True,
-                local_ctx=local_ctx, defined=defined)
-            if not _is_absolute_iri(id_):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @reverse value must be '
-                    'an absolute IRI or a blank node identifier.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx, 'iri': id_},
-                    code='invalid IRI mapping')
-
-            mapping['@id'] = id_
-            mapping['reverse'] = True
-        elif '@id' in value:
-            id_ = value['@id']
-            if id_ and not _is_string(id_):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @id value must be a '
-                    'string.', 'jsonld.SyntaxError',
-                    {'context': local_ctx, 'iri': id_},
-                    code='invalid IRI mapping')
-
-            if id_ is None:
-                mapping['@id'] = None
-            elif not _is_keyword(id_) and re.match(KEYWORD_PATTERN, id_):
-                warnings.warn('values beginning with "@" are reserved'
-                    'for future use and ignored',
-                    SyntaxWarning, stacklevel=2)
-
-                if previous_mapping:
-                    active_ctx['mappings'][term] = previous_mapping
-                elif term in active_ctx['mappings']:
-                    del active_ctx['mappings'][term]
-
-                return
-            elif id_ != term:
-                # add @id to mapping
-                id_ = self._expand_iri(
-                    active_ctx, id_, vocab=True,
-                    local_ctx=local_ctx, defined=defined)
-                if not _is_absolute_iri(id_) and not _is_keyword(id_):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @context @id value must be '
-                        'an absolute IRI, a blank node identifier, or a '
-                        'keyword.', 'jsonld.SyntaxError',
-                        {'context': local_ctx, 'iri': id_},
-                        code='invalid IRI mapping')
-
-                # if term has the form of an IRI it must map the same
-                if re.match(r'.*((:[^:])|/)', term):
-                    updated_defined = defined.copy()
-                    updated_defined.update({term: True})
-                    term_iri = self._expand_iri(
-                        active_ctx, term, vocab=True,
-                        local_ctx=local_ctx, defined=updated_defined)
-                    if term_iri != id_:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; term in form of IRI must '
-                            'expand to definition.',
-                            'jsonld.SyntaxError',
-                            {'context': local_ctx, 'iri': id_},
-                            code='invalid IRI mapping')
-
-                mapping['@id'] = id_
-                mapping['_prefix'] = (
-                    _simple_term and
-                    not mapping['_term_has_colon'] and
-                    bool(re.match(r'.*[:/\?#\[\]@]$', id_)))
-        if '@id' not in mapping:
-            # see if the term has a prefix
-            if mapping['_term_has_colon']:
-                prefix = term[0:colon]
-                if prefix in local_ctx:
-                    # define parent prefix
-                    self._create_term_definition(
-                        active_ctx, local_ctx, prefix, defined, options)
-
-                # set @id based on prefix parent
-                if active_ctx['mappings'].get(prefix) is not None:
-                    suffix = term[colon + 1:]
-                    mapping['@id'] = (
-                            active_ctx['mappings'][prefix]['@id'] + suffix)
-                # term is an absolute IRI
-                else:
-                    mapping['@id'] = term
-            elif term == '@type':
-                mapping['@id'] = term
+    
+        # Create the term definition
+        definition = {}
+    
+        # Handle string value (compact IRI or absolute IRI)
+        if _is_string(value):
+            # Check if it's a keyword
+            if _is_keyword(value):
+                definition['@id'] = value
             else:
-                # non-IRIs MUST define @ids if @vocab not available
-                if '@vocab' not in active_ctx:
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; @context terms must define '
-                        'an @id.', 'jsonld.SyntaxError', {
-                            'context': local_ctx,
-                            'term': term
-                        }, code='invalid IRI mapping')
-                # prepend vocab to term
-                mapping['@id'] = active_ctx['@vocab'] + term
-
-        if (value.get('@protected') or
-            (defined.get('@protected') and value.get('@protected', True))):
-            mapping['protected'] = True
-
-        if '@type' in value:
-            type_ = value['@type']
-            if not _is_string(type_):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @type value must be '
-                    'a string.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid type mapping')
-            if type_ == '@json' or type_ == '@none':
-                if self._processing_mode(active_ctx, 1.0):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; an @context @type value must not be ' +
-                        type_ +
-                        ' in JSON-LD 1.0 mode.', 'jsonld.SyntaxError',
-                        {'context': local_ctx}, code='invalid type mapping')
-            elif type_ != '@id' and type_ != '@vocab':
-                # expand @type to full IRI
-                type_ = self._expand_iri(
-                    active_ctx, type_, vocab=True,
+                # Expand to IRI
+                definition['@id'] = self._expand_iri(
+                    active_ctx, value, vocab=True, 
                     local_ctx=local_ctx, defined=defined)
-                if not _is_absolute_iri(type_):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; an @context @type value must '
-                        'be an absolute IRI.', 'jsonld.SyntaxError',
-                        {'context': local_ctx}, code='invalid type mapping')
-                if type_.startswith('_:'):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; an @context @type values '
-                        'must be an IRI, not a blank node identifier.',
-                        'jsonld.SyntaxError', {'context': local_ctx},
-                        code='invalid type mapping')
-            # add @type to mapping
-            mapping['@type'] = type_
-
-        if '@container' in value:
-            container = JsonLdProcessor.arrayify(value['@container'])
-            valid_containers = ['@list', '@set', '@index', '@language']
-            is_valid = True
-            has_set = '@set' in container
-
-            if self._processing_mode(active_ctx, 1.1):
-                valid_containers.extend(['@graph', '@id', '@type'])
-
-                # check container length
-                if '@list' in container:
-                    if len(container) != 1:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; @context @container with @list must have no other values.',
-                            'jsonld.SyntaxError',
-                            {'context': local_ctx}, code='invalid container mapping')
-                elif '@graph' in container:
-                    _extra_keys = [kw for kw in container if kw not in ['@graph', '@id', '@index', '@set']]
-                    if _extra_keys:
-                        raise JsonLdError(
-                            'Invalid JSON-LD syntax; @context @container with @graph must have no other values ' +
-                            'other than @id, @index, and @set',
-                            'jsonld.SyntaxError',
-                            {'context': local_ctx}, code='invalid container mapping')
+        else:
+            # It's an object, extract properties
+            # Handle @id
+            if '@id' in value:
+                id_value = value['@id']
+                if id_value is None:
+                    # Null @id means use the term itself
+                    definition['@id'] = term
+                elif _is_string(id_value):
+                    if _is_keyword(id_value):
+                        definition['@id'] = id_value
+                    else:
+                        definition['@id'] = self._expand_iri(
+                            active_ctx, id_value, vocab=True,
+                            local_ctx=local_ctx, defined=defined)
                 else:
-                    is_valid = is_valid and (len(container) <= (2 if has_set else 1))
-
-                if '@type' in container:
-                    # if mapping does not have an @type, set it to @id
-                    if not mapping.get('@type'):
-                        mapping['@type'] = '@id'
-
-                    if mapping['@type'] != '@id' and mapping['@type'] != '@vocab':
+                    raise JsonLdError(
+                        'Invalid JSON-LD syntax; @id must be a string or null.',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx, 'term': term},
+                        code='invalid term definition')
+            else:
+                # Use term as @id
+                definition['@id'] = term
+        
+            # Handle @type (type coercion)
+            if '@type' in value:
+                type_value = value['@type']
+                if type_value is None:
+                    definition['@type'] = '@none'
+                elif _is_string(type_value):
+                    if _is_keyword(type_value):
+                        definition['@type'] = type_value
+                    else:
+                        definition['@type'] = self._expand_iri(
+                            active_ctx, type_value, vocab=True,
+                            local_ctx=local_ctx, defined=defined)
+                else:
+                    raise JsonLdError(
+                        'Invalid JSON-LD syntax; @type must be a string or null.',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx, 'term': term},
+                        code='invalid term definition')
+        
+            # Handle @container
+            if '@container' in value:
+                container_value = value['@container']
+                # Normalize to array
+                containers = JsonLdProcessor.arrayify(container_value)
+                # Validate container values
+                valid_containers = {'@list', '@set', '@index', '@id', '@type', 
+                                  '@language', '@graph', '@none'}
+                for c in containers:
+                    if c not in valid_containers:
                         raise JsonLdError(
-                            'Invalid JSON-LD syntax; container: @type requires @type to be '
-                            '@id or @vocab.',
+                            'Invalid JSON-LD syntax; @container value is not valid.',
                             'jsonld.SyntaxError',
-                            {'context': local_ctx}, code='invalid type mapping')
-            else: # json-ld-1.0
-                is_valid = is_valid and _is_string(value['@container'])
-
-            # check against valid containers
-            is_valid = is_valid and not [kw for kw in container if kw not in valid_containers]
-
-            # @set not allowed with @list
-            is_valid = is_valid and not (has_set and '@list' in container)
-
-            if not is_valid:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @container value '
-                    'must be one of the following: ' + ', '.join(valid_containers) + '.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid container mapping')
-            _extra_reverse_keys = [kw for kw in container if kw not in ['@index', '@set']]
-            if (mapping['reverse'] and _extra_reverse_keys):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @container value for '
-                    'an @reverse type definition must be @index or @set.',
-                    'jsonld.SyntaxError', {'context': local_ctx},
-                    code='invalid reverse property')
-
-            # add @container to mapping
-            mapping['@container'] = container
-
-        if '@index' in value:
-            if '@container' not in value or '@index' not in mapping['@container']:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @index without @index in @container.',
-                    'jsonld.SyntaxError',
-                    {
-                        'context': local_ctx,
-                        'term': term,
-                        'index': value['@index']
-                    },
-                    code='invalid term definition')
-
-            if not _is_string(value['@index']) or value['@index'].find('@') == 0:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @index must expand to an IRI.',
-                    'jsonld.SyntaxError',
-                    {
-                        'context': local_ctx,
-                        'term': term,
-                        'index': value['@index']
-                    },
-                    code='invalid term definition')
-            mapping['@index'] = value['@index']
-
-        # scoped contexts
-        if '@context' in value:
-            # record as falss, if None
-            mapping['@context'] = value['@context'] if value['@context'] else False
-
-        if '@language' in value and '@type' not in value:
-            language = value['@language']
-            if not (language is None or _is_string(language)):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @language value must be '
-                    'a string or null.', 'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid language mapping')
-            # add @language to mapping
-            if language is not None:
-                language = language.lower()
-            mapping['@language'] = language
-
-        # term may be used as prefix
-        if '@prefix' in value:
-            if re.match(r'.*(:|/)', term):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @prefix used on a compact IRI term.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid term definition')
-            if _is_keyword(mapping['@id']):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @keywords may not be used as prefixes.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid term definition')
-            if not _is_bool(value['@prefix']):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context value for @prefix must be boolean.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid @prefix value')
-            mapping['_prefix'] = value['@prefix']
-
-        # direction
-        if '@direction' in value:
-            direction = value['@direction']
-            if direction and direction != 'ltr' and direction != 'rtl':
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @direction value must be null, "ltr", or "rtl".',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid base direction')
-            mapping['@direction'] = direction
-
-        # nesting
-        if '@nest' in value:
-            nest = value['@nest']
-            if not _is_string(nest) or (nest != '@nest' and nest[0] == '@'):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; @context @nest value must be ' +
-                    'a string which is not a keyword other than @nest.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='invalid @nest value')
-            mapping['@nest'] = nest
-
-        # disallow aliasing @context and @preserve
-        id_ = mapping['@id']
-        if id_ == '@context' or id_ == '@preserve':
+                            {'context': local_ctx, 'term': term},
+                            code='invalid container')
+                definition['@container'] = containers
+        
+            # Handle @context (scoped context)
+            if '@context' in value:
+                ctx_value = value['@context']
+                if validate_scoped:
+                    # Will be processed later
+                    definition['@context'] = ctx_value
+                else:
+                    # Don't validate, just store
+                    definition['@context'] = ctx_value
+        
+            # Handle @nest
+            if '@nest' in value:
+                nest_value = value['@nest']
+                if _is_string(nest_value) and (_is_keyword(nest_value) or 
+                    self._expand_iri(active_ctx, nest_value, vocab=True) == '@nest'):
+                    definition['@nest'] = nest_value
+                else:
+                    raise JsonLdError(
+                        'Invalid JSON-LD syntax; @nest must be @nest or a term '
+                        'that resolves to @nest.',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx, 'term': term},
+                        code='invalid @nest value')
+        
+            # Handle @language
+            if '@language' in value:
+                lang_value = value['@language']
+                if lang_value is None:
+                    definition['@language'] = None
+                elif _is_string(lang_value):
+                    definition['@language'] = lang_value.lower()
+                else:
+                    raise JsonLdError(
+                        'Invalid JSON-LD syntax; @language must be a string or null.',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx, 'term': term},
+                        code='invalid language')
+        
+            # Handle @direction
+            if '@direction' in value:
+                dir_value = value['@direction']
+                if dir_value is None:
+                    definition['@direction'] = None
+                elif dir_value == 'ltr' or dir_value == 'rtl':
+                    definition['@direction'] = dir_value
+                else:
+                    raise JsonLdError(
+                        'Invalid JSON-LD syntax; @direction must be "ltr" or "rtl".',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx, 'term': term},
+                        code='invalid direction')
+        
+            # Handle @reverse
+            if '@reverse' in value:
+                if '@id' in value or '@type' in value or '@container' in value or '@context' in value:
+                    raise JsonLdError(
+                        'Invalid JSON-LD syntax; @reverse cannot be used with '
+                        '@id, @type, @container, or @context.',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx, 'term': term},
+                        code='invalid reverse property')
+                if not _is_string(value['@reverse']):
+                    raise JsonLdError(
+                        'Invalid JSON-LD syntax; @reverse must be a string.',
+                        'jsonld.SyntaxError',
+                        {'context': local_ctx, 'term': term},
+                        code='invalid reverse property')
+                definition['reverse'] = True
+    
+        # Check for protected term
+        if local_ctx.get('@protected') or value.get('protected') if _is_object(value) else False:
+            definition['protected'] = True
+    
+        # Check if term is a prefix (contains colon but not a keyword)
+        if ':' in term:
+            # Check if the prefix is defined
+            prefix = term.split(':')[0]
+            if prefix in active_ctx['mappings'] or _is_absolute_iri(term):
+                # It's a CURIE or absolute IRI
+                definition['_prefix'] = True
+            else:
+                definition['_prefix'] = False
+        else:
+            definition['_prefix'] = False
+    
+        # Check if term is protected in active_ctx
+        mapping = active_ctx['mappings'].get(term)
+        if mapping and mapping.get('protected') and not override_protected:
             raise JsonLdError(
-                'Invalid JSON-LD syntax; @context and @preserve '
-                'cannot be aliased.', 'jsonld.SyntaxError',
-                {'context': local_ctx}, code='invalid keyword alias')
-
-        if (previous_mapping and
-            previous_mapping['protected'] and
-            not override_protected):
-            # force new term to continue to be protected and see if the mappings would be equal
-            mapping['protected'] = True
-
-            if previous_mapping != mapping:
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; tried to redefine a protected term.',
-                    'jsonld.SyntaxError',
-                    {'context': local_ctx}, code='protected term redefinition')
-
-        # IRI mapping now defined
-        active_ctx['mappings'][term] = mapping
+                'Cannot override protected term.',
+                'jsonld.SyntaxError',
+                {'term': term},
+                code='protected term')
+    
+        # Add the definition to active context mappings
+        active_ctx['mappings'][term] = definition
+    
+        # Mark as defined
         defined[term] = True
 
 
