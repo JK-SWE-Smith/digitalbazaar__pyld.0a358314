@@ -176,7 +176,6 @@ def expand(input_, options=None, on_property_dropped: OnPropertyDropped = noop):
     :return: the expanded JSON-LD output.
     """
     return JsonLdProcessor(
-        on_property_dropped=on_property_dropped
     ).expand(input_, options)
 
 
