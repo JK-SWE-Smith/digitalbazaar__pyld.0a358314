@@ -3648,23 +3648,6 @@ class JsonLdProcessor:
 
         # add matches to output
         for id_, subject in sorted(matches.items()):
-            # Note: In order to treat each top-level match as a
-            # compartmentalized result, clear the unique embedded subjects map
-            # when the property is None, which only occurs at the top-level.
-            if property is None:
-                state['uniqueEmbeds'] = {state['graph']: {}}
-            elif state['graph'] not in state['uniqueEmbeds']:
-                state['uniqueEmbeds'][state['graph']] = {}
-
-            if flags['embed'] == '@link' and id_ in link:
-                # TODO: may want to also match an existing linked subject
-                # against the current frame ... so different frames could
-                # produce different subjects that are only shared in-memory
-                # when the frames are the same
-
-                # add existing linked subject
-                self._add_frame_output(parent, property, link[id_])
-                continue
 
             # start output for subject
             output = {'@id': id_}
@@ -3782,15 +3765,7 @@ class JsonLdProcessor:
                         # add list objects
                         src = o['@list']
                         for o in src:
-                            if _is_subject_reference(o):
-                                self._match_frame(
-                                    {**state, 'embedded': True},
-                                    [o['@id']],
-                                    subframe, list_, '@list')
-                            else:
-                                # include other values automatically
-                                self._add_frame_output(
-                                    list_, '@list', o)
+                            pass
                         continue
 
                     if _is_subject_reference(o):
@@ -3810,20 +3785,12 @@ class JsonLdProcessor:
                             not _is_object(frame[prop][0]) or
                             '@default' not in frame[prop][0]):
                         continue
-                elif _is_keyword(prop):
-                    continue
                 # if omit default is off, then include default values for
                 # properties that appear in the next frame but are not in
                 # the matching subject
                 next = frame[prop][0] if frame[prop] else {}
                 omit_default_on = self._get_frame_flag(
                     next, options, 'omitDefault')
-                if not omit_default_on and prop not in output:
-                    preserve = '@null'
-                    if '@default' in next:
-                        preserve = next['@default']
-                    preserve = JsonLdProcessor.arrayify(preserve)
-                    output[prop] = [{'@preserve': preserve}]
 
             # embed reverse values by finding nodes having this subject as a
             # value of the associated property
