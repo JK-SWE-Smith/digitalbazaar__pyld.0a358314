@@ -4340,8 +4340,8 @@ class JsonLdProcessor:
                 return type_or_language_value_map[pref]
         return None
 
-    def _compact_iri(
-            self, active_ctx, iri, value=None, vocab=False, base=None, reverse=False):
+    def _compact_iri(self, active_ctx, iri, value=None, vocab=False, base=None,
+        reverse=False):
         """
         Compacts an IRI or keyword into a term or CURIE if it can be. If the
         IRI has an associated value it may be passed.
@@ -4356,212 +4356,81 @@ class JsonLdProcessor:
 
         :return: the compacted term, prefix, keyword alias, or original IRI.
         """
-        # can't compact None
-        if iri is None:
+        # If the IRI is a keyword, return its alias
+        if _is_keyword(iri):
+            # return keyword alias
+            alias = self._expand_iri(active_ctx, iri, vocab=True)
+            if alias in active_ctx['mappings']:
+                mapping = active_ctx['mappings'][alias]
+                if mapping and '@id' in mapping:
+                    return mapping['@id']
             return iri
 
-        inverse_context = self._get_inverse_context(active_ctx)
+        # Check if IRI is a term in the context
+        if iri in active_ctx['mappings']:
+            mapping = active_ctx['mappings'][iri]
+            if mapping and mapping.get('@id'):
+                return mapping['@id']
 
-        # term is a keyword, force vocab to True
-        if _is_keyword(iri):
-            alias = inverse_context.get(iri, {}).get('@none', {}).get('@type', {}).get('@none')
-            if alias:
-                return alias
-            vocab = True
+        # Check for CURIE (prefix:suffix)
+        colon = iri.find(':')
+        if colon > 0:
+            prefix = iri[:colon]
+            suffix = iri[colon + 1:]
+        
+            # Check if prefix is defined in context
+            if prefix in active_ctx['mappings']:
+                mapping = active_ctx['mappings'][prefix]
+                if mapping and mapping.get('@id') and mapping.get('_prefix'):
+                    return mapping['@id'] + suffix
 
-        # use inverse context to pick a term if iri is relative to vocab
-        if vocab and iri in inverse_context:
-            default_language = active_ctx.get('@language', '@none')
-
-            # prefer @index if available in value
-            containers = []
-            if _is_object(value) and '@index' in value and '@graph' not in value:
-                containers.extend(['@index', '@index@set'])
-
-            # if value is a preserve object, use its value
-            if _is_object(value) and '@preserve' in value:
-                value = value['@preserve'][0]
-
-            # prefer most specific container including @graph
-            if _is_graph(value):
-                if '@index' in value:
-                    containers.extend(['@graph@index', '@graph@index@set', '@index', '@index@set'])
-                if '@id' in value:
-                    containers.extend(['@graph@id', '@graph@id@set'])
-                containers.extend(['@graph', '@graph@set', '@set'])
-                if '@index' not in value:
-                    containers.extend(['@graph@index', '@graph@index@set', '@index', '@index@set'])
-                if '@id' not in value:
-                    containers.extend(['@graph@id', '@graph@id@set'])
-            elif _is_object(value) and not _is_value(value):
-                containers.extend(['@id', '@id@set', '@type', '@set@type'])
-
-            # defaults for term selection based on type/language
-            type_or_language = '@language'
-            type_or_language_value = '@null'
-
-            if reverse:
-                type_or_language = '@type'
-                type_or_language_value = '@reverse'
-                containers.append('@set')
-            # choose most specific term that works for all elements in @list
-            elif _is_list(value):
-                # only select @list containers if @index is NOT in value
-                if '@index' not in value:
-                    containers.append('@list')
-                list_ = value['@list']
-                if len(list_) == 0:
-                    # any empty list can be matched against any term that uses
-                    # the @list container regardless of @type or @language
-                    type_or_language = '@any'
-                    type_or_language_value = '@none'
-                else:
-                    common_language = (
-                            default_language if len(list_) == 0 else None)
-                    common_type = None
-                    for item in list_:
-                        item_language = '@none'
-                        item_type = '@none'
-                        if _is_value(item):
-                            if '@direction' in item:
-                                item_language = ('{}_{}'.format(item.get('@language', ''), item.get('@direction', '')))
-                            elif '@language' in item:
-                                item_language = item['@language']
-                            elif '@type' in item:
-                                item_type = item['@type']
-                            # plain literal
-                            else:
-                                item_language = '@null'
-                        else:
-                            item_type = '@id'
-                        if common_language is None:
-                            common_language = item_language
-                        elif (item_language != common_language and
-                                _is_value(item)):
-                            common_language = '@none'
-                        if common_type is None:
-                            common_type = item_type
-                        elif item_type != common_type:
-                            common_type = '@none'
-                        # there are different languages and types in the list,
-                        # so choose the most generic term, no need to keep
-                        # iterating
-                        if (common_language == '@none' and
-                                common_type == '@none'):
-                            break
-                    if common_language is None:
-                        common_language = '@none'
-                    if common_type is None:
-                        common_type = '@none'
-                    if common_type != '@none':
-                        type_or_language = '@type'
-                        type_or_language_value = common_type
-                    else:
-                        type_or_language_value = common_language
-            # non-@list
-            else:
+        # Use inverse context to find the best term
+        if vocab:
+            # Determine the type_or_language and type_or_language_value based on value
+            type_or_language = '@type'
+            type_or_language_value = '@none'
+        
+            if value is not None:
                 if _is_value(value):
-                    if '@language' in value and '@index' not in value:
-                        containers.extend(['@language', '@language@set'])
-                        if value.get('@direction'):
-                            type_or_language_value = ('{}_{}'.format(value['@language'], value.get('@direction')))
-                        else:
-                            type_or_language_value = value['@language']
-                    elif '@direction' in value and '@index' not in value:
-                            type_or_language_value = '_{}'.format(value['@direction'])
-                    elif '@type' in value:
-                        type_or_language = '@type'
+                    # value is a @value object
+                    if '@type' in value:
                         type_or_language_value = value['@type']
-                else:
-                    type_or_language = '@type'
+                    elif '@language' in value:
+                        type_or_language = '@language'
+                        type_or_language_value = value.get('@language', '@none')
+                        if '@direction' in value and value['@direction']:
+                            type_or_language_value = '{}_{}'.format(
+                                type_or_language_value, value['@direction'])
+                    elif '@direction' in value:
+                        type_or_language = '@language'
+                        type_or_language_value = '_{}'.format(value['@direction'])
+                elif _is_object(value) and '@id' in value:
+                    # value is a subject reference
                     type_or_language_value = '@id'
-                containers.append('@set')
-
-            # do term selection
-            containers.append('@none')
-
-            # an index map can be used to index values using @none, so add as
-            # a low priority
-            if _is_object(value) and '@index' not in value:
-                containers.extend(['@index', '@index@set'])
-
-            # values without type or language can use @language map
-            if _is_value(value) and len(value) == 1:
-                containers.extend(['@language', '@language@set'])
-
+        
+            # Get containers - prefer no container, then @set, @language, @index, @type, @id, @graph
+            containers = ['', '@set', '@language', '@index', '@type', '@id', '@graph']
+        
+            # Find the best term
             term = self._select_term(
                 active_ctx, iri, value, containers,
                 type_or_language, type_or_language_value)
-            if term is not None:
+        
+            if term:
                 return term
 
-        # no term match, use @vocab if available
-        if vocab and '@vocab' in active_ctx:
-                vocab_ = active_ctx['@vocab']
-                if iri.startswith(vocab_) and iri != vocab_:
-                    # use suffix as relative iri if it is not a term in the
-                    # active context
-                    suffix = iri[len(vocab_):]
-                    if suffix not in active_ctx['mappings']:
-                        return suffix
+        # Handle document-relative IRI
+        if base and not _is_absolute_iri(iri):
+            # Resolve relative IRI against base
+            resolved = resolve(iri, base)
+            # Check if the resolved IRI can be compacted
+            if resolved in active_ctx['mappings']:
+                mapping = active_ctx['mappings'][resolved]
+                if mapping and mapping.get('@id'):
+                    return mapping['@id']
+            return resolved
 
-        # no term or @vocab match, check for possible CURIEs
-        candidate = None
-        for term, definition in active_ctx['mappings'].items():
-            # skip terms with colons, they can't be prefixes
-            if ':' in term:
-                continue
-            # skip entries with @ids that are not partial matches
-            if (definition is None or
-                    not definition['@id'] or
-                    definition['@id'] == iri or
-                    not iri.startswith(definition['@id'])):
-                continue
-
-            # a CURIE is usable if:
-            # 1. it has no mapping, OR
-            # 2. value is None, which means we're not compacting an @value, AND
-            #  the mapping matches the IRI
-            curie = term + ':' + iri[len(definition['@id']):]
-            is_usable_curie = (
-                active_ctx['mappings'][term]['_prefix'] and
-                curie not in active_ctx['mappings'] or
-                (value is None and
-                 active_ctx['mappings'].get(curie, {}).get('@id') == iri))
-
-            # select curie if it is shorter or the same length but
-            # lexicographically less than the current choice
-            if (is_usable_curie and (
-                    candidate is None or
-                    (len(curie), curie) < (len(candidate), candidate))):
-                candidate = curie
-
-        # return curie candidate
-        if candidate is not None:
-            return candidate
-
-        # if iri could be confused with a compact IRI using a term in this context,
-        # signal an error
-        for term, definition in active_ctx['mappings'].items():
-            if definition and definition['_prefix'] and iri.startswith(term + ':'):
-                raise JsonLdError(
-                    'Absolute IRI confused with prefix.',
-                    'jsonld.SyntaxError',
-                    {'iri': iri, 'term': term, 'context': active_ctx},
-                    code='IRI confused with prefix')
-
-        # compact IRI relative to base
-        if not vocab:
-            if '@base' in active_ctx:
-                # The None case preserves rval as potentially relative
-                if active_ctx['@base'] is None:
-                    return iri
-                else:
-                    return unresolve(iri, resolve(active_ctx['@base'], base))
-            else:
-                return unresolve(iri, base)
-
-        # return IRI as is
+        # Return original IRI if no compaction possible
         return iri
 
     def _compact_value(self, active_ctx, active_property, value, options):
