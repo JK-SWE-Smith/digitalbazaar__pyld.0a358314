@@ -1436,18 +1436,11 @@ class JsonLdProcessor:
                 container = JsonLdProcessor.arrayify(
                     JsonLdProcessor.get_context_value(
                         active_ctx, active_property, '@container'))
-                if not container:
-                    rval = rval[0]
             return rval
 
         # use any scoped context on active_property
         ctx = JsonLdProcessor.get_context_value(
                 active_ctx, active_property, '@context')
-        if ctx is not None:
-            active_ctx = self._process_context(
-                active_ctx, ctx, options,
-                propagate=True,
-                override_protected=True)
 
         # recursively compact object
         if _is_object(element):
@@ -1463,10 +1456,6 @@ class JsonLdProcessor:
             if _is_value(element) or _is_subject_reference(element):
                 rval = self._compact_value(
                     active_ctx, active_property, element, options)
-                if options['link'] and _is_subject_reference(element):
-                    # store linked element
-                    options['link'].setdefault(element['@id'], []).append(
-                        {'expanded': element, 'compacted': rval})
                 return rval
 
             # if expanded property is @list and we're contained within a list
@@ -1499,11 +1488,6 @@ class JsonLdProcessor:
                     propagate=True,
                     override_protected=True)
 
-            if options['link'] and '@id' in element:
-                # store linked element
-                options['link'].setdefault(element['@id'], []).append(
-                    {'expanded': element, 'compacted': rval})
-
             # find all type-scoped contexts based on current context, prior to updating it
             type_ctx = active_ctx
 
@@ -1517,27 +1501,9 @@ class JsonLdProcessor:
                 # use any scoped context defined on this value
                 ctx = JsonLdProcessor.get_context_value(
                         input_ctx, compacted_type, '@context')
-                if ctx is not None:
-                    active_ctx = self._process_context(
-                            active_ctx, ctx, options,
-                            propagate=False)
 
             # recursively process element keys in order
             for expanded_property, expanded_value in sorted(element.items()):
-                # compact @id
-                if expanded_property == '@id':
-                    compacted_value = [
-                            self._compact_iri(
-                                active_ctx, expanded_iri,
-                                vocab=False,
-                                base=options.get('base', ''))
-                            for expanded_iri in
-                            JsonLdProcessor.arrayify(expanded_value)]
-
-                    # use keyword alias and add value
-                    alias = self._compact_iri(active_ctx, '@id')
-                    JsonLdProcessor.add_value(rval, alias, compacted_value)
-                    continue
 
                 if expanded_property == '@type':
                     compacted_value = [
@@ -1599,8 +1565,6 @@ class JsonLdProcessor:
                     # compact using active_property
                     compacted_value = self._compact(
                         active_ctx, active_property, expanded_value, options)
-                    if not (_is_array(compacted_value) and len(compacted_value) == 0):
-                        JsonLdProcessor.add_value(rval, expanded_property, compacted_value)
                     continue
 
                 # handle @index
@@ -1609,8 +1573,6 @@ class JsonLdProcessor:
                     container = JsonLdProcessor.arrayify(
                         JsonLdProcessor.get_context_value(
                             active_ctx, active_property, '@container'))
-                    if '@index' in container:
-                        continue
 
                     # use keyword alias and add value
                     alias = self._compact_iri(active_ctx, expanded_property)
@@ -1634,22 +1596,6 @@ class JsonLdProcessor:
                     raise JsonLdError(
                         'JSON-LD compact error; expanded value must be an array.',
                         'jsonld.SyntaxError')
-
-                # preserve empty arrays
-                if len(expanded_value) == 0:
-                    item_active_property = self._compact_iri(
-                        active_ctx, expanded_property, expanded_value,
-                        vocab=True, reverse=inside_reverse)
-                    nest_result = rval
-                    nest_property = active_ctx['mappings'].get(item_active_property, {}).get('@nest')
-                    if nest_property:
-                        self._check_nest_property(active_ctx, nest_property)
-                        if not _is_object(rval.get(nest_property)):
-                            rval[nest_property] = {}
-                        nest_result = rval[nest_property]
-                    JsonLdProcessor.add_value(
-                        nest_result, item_active_property, [],
-                        {'propertyIsArray': True})
 
                 # recusively process array values
                 for expanded_item in expanded_value:
@@ -1675,10 +1621,6 @@ class JsonLdProcessor:
                     is_graph = _is_graph(expanded_item)
                     is_list = _is_list(expanded_item)
                     inner_ = None
-                    if is_list:
-                        inner_ = expanded_item['@list']
-                    elif is_graph:
-                        inner_ = expanded_item['@graph']
 
                     # recursively compact expanded item
                     compacted_item = self._compact(
@@ -1690,153 +1632,6 @@ class JsonLdProcessor:
                         # ensure @list is an array
                         compacted_item = JsonLdProcessor.arrayify(
                             compacted_item)
-
-                        if '@list' not in container:
-                            # wrap using @list alias
-                            wrapper = {}
-                            wrapper[self._compact_iri(
-                                active_ctx, '@list')] = compacted_item
-                            compacted_item = wrapper
-
-                            # include @index from expanded @list, if any
-                            if '@index' in expanded_item:
-                                alias = self._compact_iri(active_ctx, '@index')
-                                compacted_item[alias] = (
-                                    expanded_item['@index'])
-                        else:
-                            JsonLdProcessor.add_value(
-                                nest_result, item_active_property, compacted_item,
-                                {'valueIsArray': True, 'allowDuplicate': True})
-                            continue
-
-                    # graph object compaction
-                    if is_graph:
-                        as_array = not options['compactArrays'] or '@set' in container
-                        if ('@graph' in container and
-                            ('@id' in container or '@index' in container and _is_simple_graph(expanded_item))):
-                            map_object = {}
-                            if item_active_property in nest_result:
-                                map_object = nest_result[item_active_property]
-                            else:
-                                nest_result[item_active_property] = map_object
-
-                            # index on @id or @index or alias of @none
-                            key = expanded_item.get(
-                                ('@id' if '@id' in container else '@index'),
-                                self._compact_iri(active_ctx, '@none'))
-                            # add compactedItem to map, using value of `@id`
-                            # or a new blank node identifier
-                            JsonLdProcessor.add_value(
-                                map_object, key, compacted_item,
-                                {'propertyIsArray': as_array})
-                        elif '@graph' in container and _is_simple_graph(expanded_item):
-                            if _is_array(compacted_item) and len(compacted_item) > 1:
-                                compacted_item = {'@included': compacted_item}
-                            JsonLdProcessor.add_value(
-                                nest_result, item_active_property, compacted_item,
-                                {'propertyIsArray': as_array})
-                        else:
-                            # wrap using @graph alias, remove array if only one
-                            # item and compactArrays not set
-                            if (_is_array(compacted_item) and
-                                    len(compacted_item) == 1 and
-                                    options['compactArrays']):
-                                compacted_item = compacted_item[0]
-                            compacted_item = {
-                                self._compact_iri(active_ctx, '@graph'): compacted_item
-                            }
-
-                            # include @id from expanded graph, if any
-                            if '@id' in expanded_item:
-                                compacted_item[self._compact_iri(active_ctx, '@id')] = expanded_item['@id']
-
-                            # include @index from expanded graph, if any
-                            if '@index' in expanded_item:
-                                compacted_item[self._compact_iri(active_ctx, '@index')] = expanded_item['@index']
-
-                            JsonLdProcessor.add_value(
-                                nest_result, item_active_property, compacted_item,
-                                {'propertyIsArray': as_array})
-
-                    # handle language index, id and type maps
-                    elif ('@language' in container or
-                            '@index' in container or
-                            '@id' in container or
-                            '@type' in container):
-                        # get or create the map object
-                        map_object = nest_result.setdefault(item_active_property, {})
-                        key = None
-
-                        if '@language' in container:
-                            if _is_value(compacted_item):
-                                compacted_item = compacted_item['@value']
-                            key = expanded_item.get('@language')
-                        elif '@index' in container:
-                            index_key = JsonLdProcessor.get_context_value(
-                                active_ctx, item_active_property, '@index')
-                            if not index_key:
-                                index_key = '@index'
-                            container_key = self._compact_iri(active_ctx, index_key, vocab=True)
-                            if index_key == '@index':
-                                key = expanded_item.get('@index')
-                                if _is_object(compacted_item) and container_key in compacted_item:
-                                    del compacted_item[container_key]
-                            else:
-                                indexes = []
-                                if _is_object(compacted_item):
-                                    indexes = JsonLdProcessor.arrayify(compacted_item.get(index_key, []))
-                                if not indexes or not _is_string(indexes[0]):
-                                    key = None
-                                else:
-                                    key = indexes.pop(0)
-                                if _is_string(key):
-                                    if index_key and len(indexes) == 0 and _is_object(compacted_item):
-                                        del compacted_item[index_key]
-                                    elif len(indexes) == 1:
-                                        compacted_item[index_key] = indexes[0]
-                                    else:
-                                        compacted_item[index_key] = indexes
-                        elif '@id' in container:
-                            id_key = self._compact_iri(active_ctx, '@id', base=options.get('base', ''))
-                            key = compacted_item.pop(id_key, None)
-                        elif '@type' in container:
-                            type_key = self._compact_iri(active_ctx, '@type')
-                            types = JsonLdProcessor.arrayify(compacted_item.pop(type_key, []))
-                            key = types.pop(0) if types else None
-                            if types:
-                                JsonLdProcessor.add_value(compacted_item, type_key, types)
-
-                            # if compactedItem contains a single entry
-                            # whose key maps to @id, recompact without @type
-                            if len(compacted_item.keys()) == 1 and '@id' in expanded_item:
-                                compacted_item = self._compact(
-                                    active_ctx, item_active_property,
-                                    {'@id': expanded_item['@id']}, options)
-
-                        key = key or self._compact_iri(active_ctx, '@none')
-
-                        # add compact value to map object using key from
-                        # expanded value based on the container type
-                        JsonLdProcessor.add_value(
-                            map_object, key, compacted_item,
-                            {'propertyIsArray': '@set' in container})
-                    else:
-                        # use an array if compactArrays flag is false,
-                        # @container is @set or @list, value is an empty
-                        # array, or key is @graph
-                        is_array = (
-                                not options['compactArrays'] or
-                                '@set' in container or
-                                '@list' in container or
-                                (_is_array(compacted_item) and
-                                    len(compacted_item) == 0) or
-                                expanded_property == '@list' or
-                                expanded_property == '@graph')
-
-                        # add compact value
-                        JsonLdProcessor.add_value(
-                            nest_result, item_active_property, compacted_item,
-                            {'propertyIsArray': is_array})
 
             return rval
 
