@@ -4365,8 +4365,6 @@ class JsonLdProcessor:
         # term is a keyword, force vocab to True
         if _is_keyword(iri):
             alias = inverse_context.get(iri, {}).get('@none', {}).get('@type', {}).get('@none')
-            if alias:
-                return alias
             vocab = True
 
         # use inverse context to pick a term if iri is relative to vocab
@@ -4375,8 +4373,6 @@ class JsonLdProcessor:
 
             # prefer @index if available in value
             containers = []
-            if _is_object(value) and '@index' in value and '@graph' not in value:
-                containers.extend(['@index', '@index@set'])
 
             # if value is a preserve object, use its value
             if _is_object(value) and '@preserve' in value:
@@ -4422,27 +4418,8 @@ class JsonLdProcessor:
                     for item in list_:
                         item_language = '@none'
                         item_type = '@none'
-                        if _is_value(item):
-                            if '@direction' in item:
-                                item_language = ('{}_{}'.format(item.get('@language', ''), item.get('@direction', '')))
-                            elif '@language' in item:
-                                item_language = item['@language']
-                            elif '@type' in item:
-                                item_type = item['@type']
-                            # plain literal
-                            else:
-                                item_language = '@null'
-                        else:
-                            item_type = '@id'
-                        if common_language is None:
-                            common_language = item_language
-                        elif (item_language != common_language and
-                                _is_value(item)):
-                            common_language = '@none'
                         if common_type is None:
                             common_type = item_type
-                        elif item_type != common_type:
-                            common_type = '@none'
                         # there are different languages and types in the list,
                         # so choose the most generic term, no need to keep
                         # iterating
@@ -4460,34 +4437,10 @@ class JsonLdProcessor:
                         type_or_language_value = common_language
             # non-@list
             else:
-                if _is_value(value):
-                    if '@language' in value and '@index' not in value:
-                        containers.extend(['@language', '@language@set'])
-                        if value.get('@direction'):
-                            type_or_language_value = ('{}_{}'.format(value['@language'], value.get('@direction')))
-                        else:
-                            type_or_language_value = value['@language']
-                    elif '@direction' in value and '@index' not in value:
-                            type_or_language_value = '_{}'.format(value['@direction'])
-                    elif '@type' in value:
-                        type_or_language = '@type'
-                        type_or_language_value = value['@type']
-                else:
-                    type_or_language = '@type'
-                    type_or_language_value = '@id'
                 containers.append('@set')
 
             # do term selection
             containers.append('@none')
-
-            # an index map can be used to index values using @none, so add as
-            # a low priority
-            if _is_object(value) and '@index' not in value:
-                containers.extend(['@index', '@index@set'])
-
-            # values without type or language can use @language map
-            if _is_value(value) and len(value) == 1:
-                containers.extend(['@language', '@language@set'])
 
             term = self._select_term(
                 active_ctx, iri, value, containers,
@@ -4498,12 +4451,6 @@ class JsonLdProcessor:
         # no term match, use @vocab if available
         if vocab and '@vocab' in active_ctx:
                 vocab_ = active_ctx['@vocab']
-                if iri.startswith(vocab_) and iri != vocab_:
-                    # use suffix as relative iri if it is not a term in the
-                    # active context
-                    suffix = iri[len(vocab_):]
-                    if suffix not in active_ctx['mappings']:
-                        return suffix
 
         # no term or @vocab match, check for possible CURIEs
         candidate = None
@@ -4552,14 +4499,7 @@ class JsonLdProcessor:
 
         # compact IRI relative to base
         if not vocab:
-            if '@base' in active_ctx:
-                # The None case preserves rval as potentially relative
-                if active_ctx['@base'] is None:
-                    return iri
-                else:
-                    return unresolve(iri, resolve(active_ctx['@base'], base))
-            else:
-                return unresolve(iri, base)
+            pass
 
         # return IRI as is
         return iri
