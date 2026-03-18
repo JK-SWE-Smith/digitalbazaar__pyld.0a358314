@@ -4325,14 +4325,10 @@ class JsonLdProcessor:
             if lang_dir:
                 prefs.append('_' + lang_dir[0].split('_')[-1])
         prefs.append('@none')
-
-        container_map = self._get_inverse_context(active_ctx)[iri]
         for container in containers:
             # skip container if not in map
             if container not in container_map:
                 continue
-            type_or_language_value_map = (
-                container_map[container][type_or_language])
             for pref in prefs:
                 # skip type/language preference if not in map
                 if pref not in type_or_language_value_map:
