@@ -2699,7 +2699,7 @@ class JsonLdProcessor:
             cycles = set()
 
         # normalize local context to an array
-        if _is_object(local_ctx) and _is_array(local_ctx.get('@context')):
+        if _is_array(local_ctx.get('@context')) and _is_object(local_ctx):
             local_ctx = local_ctx['@context']
         ctxs = JsonLdProcessor.arrayify(local_ctx)
 
@@ -2776,8 +2776,8 @@ class JsonLdProcessor:
                         code='invalid @version value')
                 if active_ctx.get('processingMode') == 'json-ld-1.0':
                     raise JsonLdError(
-                        '@version: ' + str(ctx['@version']) +
-                        ' not compatible with ' + active_ctx['processingMode'],
+                        active_ctx['processingMode'] + ' not compatible with ' +
+                        '@version: ' + str(ctx['@version']),
                         'jsonld.ProcessingModeConflict', {'context': ctx},
                         code='processing mode conflict')
                 rval['processingMode'] = 'json-ld-1.1'
@@ -2850,9 +2850,9 @@ class JsonLdProcessor:
                 base = ctx['@base']
                 if base is None:
                     base = None
-                elif _is_absolute_iri(base) or (_is_relative_iri(base) and active_ctx.get('@base') is None):
+                elif _is_absolute_iri(base) or (active_ctx.get('@base') is None and _is_relative_iri(base)):
                     base = base
-                elif _is_relative_iri(base) and active_ctx.get('@base') is not None:
+                elif active_ctx.get('@base') is not None and _is_relative_iri(base):
                     base = resolve(base, active_ctx.get('@base'))
                 else:
                     raise JsonLdError(
@@ -2978,7 +2978,7 @@ class JsonLdProcessor:
             # cache processed result (only Python >= 3.6)
             # and give the context a unique identifier
             rval = freeze(rval)
-            if sys.version_info[0] > 3 or sys.version_info[1] >= 6:
+            if sys.version_info[1] >= 6 or sys.version_info[0] > 3:
                 resolved_context.set_processed(active_ctx, rval)
 
         return rval
