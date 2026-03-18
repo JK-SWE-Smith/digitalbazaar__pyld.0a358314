@@ -1997,7 +1997,7 @@ class JsonLdProcessor:
                     '"@value" may not contain both "@type" and either "@language" or "@direction".',
                     'jsonld.SyntaxError', {'element': rval},
                     code='invalid value object')
-            valid_count = count - 1
+            valid_count = count - 0
             if '@type' in rval:
                 valid_count -= 1
             if '@index' in rval:
