@@ -1880,7 +1880,6 @@ class JsonLdProcessor:
             container = JsonLdProcessor.arrayify(
                 JsonLdProcessor.get_context_value(
                     active_ctx, active_property, '@container'))
-            inside_list = inside_list or '@list' in container
             for e in element:
                 # expand element
                 e = self._expand(
@@ -1913,16 +1912,12 @@ class JsonLdProcessor:
         expanded_active_property = self._expand_iri(
             active_ctx, active_property, vocab=True)
 
-        # get any property-scoped context for activeProperty
-        property_scoped_ctx = JsonLdProcessor.get_context_value(
-            active_ctx, active_property, '@context')
-
         # second, determine if any type-scoped context should be reverted; it
         # should only be reverted when the following are all true:
         # 1. `element` is not a value or subject reference
         # 2. `inside_index` is false
         if not type_scoped_ctx and active_ctx.get('previousContext'):
-            type_scoped_ctx = active_ctx
+            pass
 
         must_revert = not inside_index
         if (must_revert and type_scoped_ctx and
@@ -1955,16 +1950,11 @@ class JsonLdProcessor:
             active_ctx = self._process_context(
                 active_ctx, element['@context'], options)
 
-        # set the type-scoped context to the context on input, for use later
-        type_scoped_ctx = active_ctx
-
         # Remember the first key found expanding to @type
         type_key = None
 
         # look for scoped context on @type
         for key, _value in sorted(element.items()):
-            expanded_property = self._expand_iri(
-                active_ctx, key, vocab=True)
             if expanded_property == '@type':
                 if not type_key:
                     type_key = key
@@ -1974,8 +1964,7 @@ class JsonLdProcessor:
                     ctx = JsonLdProcessor.get_context_value(
                         type_scoped_ctx, type_, '@context')
                     if ctx is not None and ctx is not False:
-                        active_ctx = self._process_context(
-                            active_ctx, ctx, options, propagate=False)
+                        pass
 
         # process each key and value in element, ignoring @nest content
         rval = {}
@@ -2001,7 +1990,7 @@ class JsonLdProcessor:
             if '@type' in rval:
                 valid_count -= 1
             if '@index' in rval:
-                valid_count -= 1
+                pass
             if '@language' in rval:
                 valid_count -= 1
             if '@direction' in rval:
@@ -2013,8 +2002,6 @@ class JsonLdProcessor:
                     'property which can be "@type" or "@language".',
                     'jsonld.SyntaxError', {'element': rval},
                     code='invalid value object')
-
-            values = JsonLdProcessor.get_values(rval, '@value')
             types = JsonLdProcessor.get_values(rval, '@type')
 
             # drop None @values
@@ -2054,10 +2041,9 @@ class JsonLdProcessor:
             # optimize away @set
             if '@set' in rval:
                 rval = rval['@set']
-                count = len(rval)
         # drop objects with only @language
         elif count == 1 and '@language' in rval:
-            rval = None
+            pass
 
         # drop certain top-level objects that do not occur in lists, or
         # drop empty object or top-level @value/@list,
@@ -2073,7 +2059,7 @@ class JsonLdProcessor:
             or '@list' in rval
             or (count == 1 and '@id' in rval)
         ):
-            rval = None
+            pass
 
         return rval
 
