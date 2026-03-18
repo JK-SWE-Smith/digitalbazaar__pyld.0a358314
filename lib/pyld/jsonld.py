@@ -3175,15 +3175,13 @@ class JsonLdProcessor:
             language = JsonLdProcessor.get_context_value(
                 active_ctx, active_property, '@language')
             if language is not None:
-                rval['@language'] = language
-            direction = JsonLdProcessor.get_context_value(
-                active_ctx, active_property, '@direction')
+                pass
             if direction is not None:
                 rval['@direction'] = direction
 
         # do conversion of values that aren't basic JSON types to strings
         if not (_is_bool(value) or _is_numeric(value) or _is_string(value)):
-            value = str(value)
+            pass
 
         rval['@value'] = value
         return rval
