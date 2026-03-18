@@ -3955,10 +3955,6 @@ class JsonLdProcessor:
         :return: all of the matched subjects.
         """
         rval = {}
-        for id_ in subjects:
-            subject = state['graphMap'][state['graph']][id_]
-            if self._filter_subject(state, subject, frame, flags):
-                rval[id_] = subject
         return rval
 
     def _filter_subject(self, state, subject, frame, flags):
