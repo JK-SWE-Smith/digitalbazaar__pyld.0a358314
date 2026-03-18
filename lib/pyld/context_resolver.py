@@ -209,10 +209,7 @@ class ContextResolver:
         if not isinstance(context, dict) and not isinstance(context, frozendict):
             return
 
-        ctx = context.get('@context')
-
         if isinstance(ctx, str):
-            context['@context'] = iri_resolver.resolve(ctx, base)
             return
 
         if isinstance(ctx, list):
