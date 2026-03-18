@@ -852,17 +852,6 @@ class JsonLdProcessor:
                 'Could not expand input before framing.',
                 'jsonld.FrameError') from cause
 
-        try:
-            # expand frame
-            opts = dict(options)
-            opts['isFrame'] = True
-            opts['keepFreeFloatingNodes'] = True
-            expanded_frame = self.expand(frame, opts)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not expand frame before framing.',
-                'jsonld.FrameError') from cause
-
         # if the unexpanded frame includes a key expanding to @graph, frame the
         # default graph, otherwise, the merged graph
         frame_keys = [self._expand_iri(active_ctx, key) for key in frame]
