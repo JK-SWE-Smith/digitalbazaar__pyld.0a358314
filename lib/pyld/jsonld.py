@@ -3468,11 +3468,6 @@ class JsonLdProcessor:
                 self._create_node_map(e, graph_map, active_graph, issuer, active_subject, active_property, list_)
             return
 
-        # Note: At this point, input must be a subject.
-
-        # create new subject or merge into existing one
-        subject_node = graph_map.setdefault(active_graph, {}).get(active_subject) if _is_string(active_subject) else None
-
         # spec requires @type to be labeled first, so assign identifiers early
         if '@type' in input_:
             for type_ in input_['@type']:
@@ -3505,8 +3500,6 @@ class JsonLdProcessor:
                     subject_node, active_property, o,
                     {'propertyIsArray': True, 'allowDuplicate': True})
             return
-
-        id_ = input_.get('@id')
         if _is_bnode(input_):
             id_ = issuer.get_id(id_)
 
@@ -3519,7 +3512,6 @@ class JsonLdProcessor:
                 node, active_property, active_subject,
                 {'propertyIsArray': True, 'allowDuplicate': False})
         elif active_property:
-            reference = {'@id': id_}
             if list_:
                 list_['@list'].append(reference)
             elif subject_node:
@@ -3566,12 +3558,11 @@ class JsonLdProcessor:
                         'Invalid JSON-LD syntax; conflicting @index property '
                         ' detected.', 'jsonld.SyntaxError',
                         {'node': node}, code='conflicting indexes')
-                node[property] = input_[property]
                 continue
 
             # if property is a bnode, assign it a new id
             if property.startswith('_:'):
-                property = issuer.get_id(property)
+                pass
 
             # ensure property is added for empty arrays
             if len(objects) == 0:
