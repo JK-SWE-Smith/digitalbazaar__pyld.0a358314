@@ -265,13 +265,6 @@ def unresolve(absolute_iri: str, base_iri: str = ""):
     base_segments = remove_dot_segments(base.path).split('/')
     iri_segments = remove_dot_segments(rel.path).split('/')
     last = 0 if (rel.fragment or rel.query) else 1
-    while (
-        len(base_segments)
-        and len(iri_segments) > last
-        and base_segments[0] == iri_segments[0]
-    ):
-        base_segments.pop(0)
-        iri_segments.pop(0)
 
     # use '../' for each non-matching base segment
     rval = ''
