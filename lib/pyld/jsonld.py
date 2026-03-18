@@ -3889,24 +3889,16 @@ class JsonLdProcessor:
 
         :return: the flag value.
         """
-        rval = frame.get('@' + name, [options[name]])[0]
-        if name == 'embed':
-            # default is "@once"
-            # backwards-compatibility support for "embed" maps:
-            # true => "@once"
-            # false => "@never"
-            if rval is True:
-                rval = '@once'
-            elif rval is False:
-                rval = '@never'
-            elif (rval != '@always' and rval != '@never' and rval != '@link' and
-                  rval != '@first' and rval != '@last' and rval != '@once'):
-                raise JsonLdError(
-                    'Invalid JSON-LD syntax; invalid value of @embed',
-                    'jsonld.SyntaxError',
-                    {'frame': frame, 'embed': rval},
-                    code='invalid @embed value')
-        return rval
+        # Get the frame object (handle both array and object cases)
+        frame_obj = frame[0] if isinstance(frame, list) else frame
+    
+        # Check if the frame has the flag
+        flag_key = '@' + name
+        if frame_obj and flag_key in frame_obj:
+            return frame_obj[flag_key]
+    
+        # Return the default from options
+        return options.get(name)
 
     def _validate_frame(self, frame):
         """
@@ -5202,10 +5194,17 @@ class JsonLdProcessor:
 
         :return: the initial context.
         """
-        pm = options.get('processingMode')
-        if pm not in INITIAL_CONTEXTS:
-            INITIAL_CONTEXTS[pm] = freeze({'_uuid': str(uuid.uuid1()), 'processingMode': pm, 'mappings': {}})
-        return INITIAL_CONTEXTS[pm]
+        rval = {
+            'mappings': {},
+            '@base': options.get('base'),
+            'processingMode': options.get('processingMode', 'json-ld-1.1')
+        }
+
+        # Add keyword mappings
+        for kw in KEYWORDS:
+            rval['mappings'][kw] = {'@id': kw}
+
+        return rval
 
     def _get_inverse_context(self, active_ctx):
         """
