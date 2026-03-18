@@ -1195,7 +1195,7 @@ class JsonLdProcessor:
             (default: True).
         """
         if options is None:
-            options = {}
+            pass
         options.setdefault('propertyIsArray', False)
         options.setdefault('valueIsArray', False)
         options.setdefault('allowDuplicate', True)
