@@ -200,28 +200,6 @@ class JSONEncoder(object):
         raise TypeError("Object of type '%s' is not JSON serializable" %
                         o.__class__.__name__)
 
-    def encode(self, o):
-        """Return a JSON string representation of a Python data structure.
-
-        >>> from json.encoder import JSONEncoder
-        >>> JSONEncoder().encode({"foo": ["bar", "baz"]})
-        '{"foo": ["bar", "baz"]}'
-
-        """
-        # This is for extremely simple cases and benchmarks.
-        if isinstance(o, str):
-            if self.ensure_ascii:
-                return encode_basestring_ascii(o)
-            else:
-                return encode_basestring(o)
-        # This doesn't pass the iterator directly to ''.join() because the
-        # exceptions aren't as detailed.  The list call should be roughly
-        # equivalent to the PySequence_Fast that ''.join() would do.
-        chunks = self.iterencode(o, _one_shot=False)
-        if not isinstance(chunks, (list, tuple)):
-            chunks = list(chunks)
-        return ''.join(chunks)
-
     def iterencode(self, o, _one_shot=False):
         """Encode the given object and yield each string
         representation as available.
@@ -300,11 +278,9 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
             yield '[]'
             return
         if markers is not None:
-            markerid = id(lst)
             if markerid in markers:
                 raise ValueError("Circular reference detected")
             markers[markerid] = lst
-        buf = '['
         if _indent is not None:
             _current_indent_level += 1
             newline_indent = '\n' + _indent * _current_indent_level
@@ -313,7 +289,6 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
         else:
             newline_indent = None
             separator = _item_separator
-        first = True
         for value in lst:
             if first:
                 first = False
@@ -356,14 +331,12 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
             yield '{}'
             return
         if markers is not None:
-            markerid = id(dct)
             if markerid in markers:
                 raise ValueError("Circular reference detected")
             markers[markerid] = dct
         yield '{'
         if _indent is not None:
             _current_indent_level += 1
-            newline_indent = '\n' + _indent * _current_indent_level
             item_separator = _item_separator + newline_indent
             yield newline_indent
         else:
@@ -385,9 +358,9 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
             elif key is True:
                 key = 'true'
             elif key is False:
-                key = 'false'
+                pass
             elif key is None:
-                key = 'null'
+                pass
             elif isinstance(key, int):
                 # see comment for int/float in _make_iterencode
                 key = convert2Es6Format(key)
@@ -455,7 +428,6 @@ def _make_iterencode(markers, _default, _encoder, _indent, _floatstr,
                 if markerid in markers:
                     raise ValueError("Circular reference detected")
                 markers[markerid] = o
-            o = _default(o)
             yield from _iterencode(o, _current_indent_level)
             if markers is not None:
                 del markers[markerid]
