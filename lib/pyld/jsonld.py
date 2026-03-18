@@ -781,116 +781,67 @@ class JsonLdProcessor:
         # set default options
         options = options.copy() if options else {}
         options.setdefault('base', input_ if _is_string(input_) else '')
-        options.setdefault('compactArrays', True)
-        options.setdefault('embed', '@once')
-        options.setdefault('explicit', False)
-        options.setdefault('omitDefault', False)
-        options.setdefault('requireAll', False)
-        options.setdefault('bnodesToClear', [])
         options.setdefault('documentLoader', _default_document_loader)
         options.setdefault('contextResolver',
             ContextResolver(_resolved_context_cache, options['documentLoader']))
         options.setdefault('extractAllScripts', False)
         options.setdefault('processingMode', 'json-ld-1.1')
+        options.setdefault('embed', '@last')
+        options.setdefault('explicit', False)
+        options.setdefault('omitDefault', False)
+        options.setdefault('pruneBlankNodeIdentifiers', True)
+        options.setdefault('requireAll', False)
+        options.setdefault('isFrame', True)
+        options.setdefault('merged', False)
+        options.setdefault('bnodesToClear', [])
+        options.setdefault('is11', options['processingMode'] == 'json-ld-1.1')
+        options.setdefault('link', {})
 
-        # if frame is a string, attempt to dereference remote document
-        if _is_string(frame):
-            remote_frame = load_document(frame, options)
-        else:
-            remote_frame = {
-                'contextUrl': None,
-                'documentUrl': None,
-                'document': frame
-            }
-
-        try:
-            if remote_frame['document'] is None:
-                raise JsonLdError(
-                    'No remote document found at the given URL.',
-                    'jsonld.NullRemoteDocument')
-        except Exception as cause:
-            raise JsonLdError(
-                'Could not retrieve a JSON-LD document from the URL.',
-                'jsonld.LoadDocumentError',
-                {'remoteDoc': remote_frame},
-                code='loading document failed') from cause
-
-        # preserve frame context
-        frame = remote_frame['document']
-        if frame is not None:
-            ctx = frame.get('@context', {})
-            if remote_frame['contextUrl'] is not None:
-                # Use the remote frame from context if there is one
-                if ctx:
-                    ctx = JsonLdProcessor.arrayify(ctx)
-                    ctx.append(remote_frame['contextUrl'])
-                else:
-                    ctx = remote_frame['contextUrl']
-                frame['@context'] = ctx
-
-        # process context
-        active_ctx = self._get_initial_context(options)
-        frame_ctx = frame.get('@context', {}) if frame else {}
-        try:
-            active_ctx = self.process_context(active_ctx, frame_ctx, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not process context before framing.',
-                'jsonld.FrameError') from cause
-
-        # mode specific defaluts
+        # Determine omitGraph default based on processing mode
         if 'omitGraph' not in options:
-            options['omitGraph'] = self._processing_mode(active_ctx, 1.1)
-        if 'pruneBlankNodeIdentifiers' not in options:
-            options['pruneBlankNodeIdentifiers'] = self._processing_mode(active_ctx, 1.1)
+            options['omitGraph'] = options['processingMode'] != 'json-ld-1.0'
 
+        # expand input
         try:
-            # expand input
-            expanded = self.expand(input_, options)
-        except JsonLdError as cause:
+            expanded_input = self.expand(input_, options)
+        except Exception as cause:
             raise JsonLdError(
                 'Could not expand input before framing.',
                 'jsonld.FrameError') from cause
 
+        # expand frame
         try:
-            # expand frame
-            opts = dict(options)
-            opts['isFrame'] = True
-            opts['keepFreeFloatingNodes'] = True
-            expanded_frame = self.expand(frame, opts)
-        except JsonLdError as cause:
+            expanded_frame = self.expand(frame, options)
+        except Exception as cause:
             raise JsonLdError(
                 'Could not expand frame before framing.',
                 'jsonld.FrameError') from cause
 
-        # if the unexpanded frame includes a key expanding to @graph, frame the
-        # default graph, otherwise, the merged graph
-        frame_keys = [self._expand_iri(active_ctx, key) for key in frame]
-        options['merged'] = '@graph' not in frame_keys
-        options['is11'] = self._processing_mode(active_ctx, 1.1)
+        # perform framing
+        framed = self._frame(expanded_input, expanded_frame, options)
 
-        # do framing
-        framed = self._frame(expanded, expanded_frame, options)
+        # compact result
+        ctx = frame
+        if _is_object(ctx) and '@context' in ctx:
+            ctx = ctx['@context']
 
-        # remove @preserve from results
-        options['link'] = {}
-        framed = self._cleanup_preserve(framed, options)
-
-        try:
-            # compact result (force @graph option to True, skip expansion,
-            # check for linked embeds)
-            options['graph'] = not options['omitGraph']
+        if ctx is not None:
+            options['graph'] = True
             options['skipExpansion'] = True
-            options['framing'] = True
-            options['link'] = {}
-            result = self.compact(framed, ctx, options)
-        except JsonLdError as cause:
-            raise JsonLdError(
-                'Could not compact framed output.',
-                'jsonld.FrameError') from cause
+            try:
+                compacted = self.compact(framed, ctx, options)
+            except Exception as cause:
+                raise JsonLdError(
+                    'Could not compact framed output.',
+                    'jsonld.FrameError') from cause
+        else:
+            compacted = framed
 
-        options['link'] = {}
-        return self._cleanup_null(result, options)
+        # clean up @preserve and @null
+        compacted = self._cleanup_preserve(compacted, options)
+        compacted = self._cleanup_null(compacted, options)
+
+        return compacted
 
     def normalize(self, input_, options):
         """
