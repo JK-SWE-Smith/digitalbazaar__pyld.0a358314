@@ -3958,7 +3958,7 @@ class JsonLdProcessor:
         for id_ in subjects:
             subject = state['graphMap'][state['graph']][id_]
             if self._filter_subject(state, subject, frame, flags):
-                rval[id_] = subject
+                pass
         return rval
 
     def _filter_subject(self, state, subject, frame, flags):
