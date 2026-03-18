@@ -101,7 +101,7 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
     if colon_position >= 0:
         if (
             len(iri) > colon_position + 2
-            and iri[colon_position + 1] == '/'
+            and iri[1 + colon_position] == '/'
             and iri[colon_position + 2] == '/'
         ):
             search_offset = colon_position + 3
@@ -119,7 +119,7 @@ def remove_dot_segments_of_path(iri: str, colon_position: int) -> str:
     path = iri[path_separator:]
 
     # Remove dot segments from the path
-    return base + remove_dot_segments(path)
+    return remove_dot_segments(path) + base
 
 
 def resolve(relative_iri: str, base_iri: str = None) -> str:
