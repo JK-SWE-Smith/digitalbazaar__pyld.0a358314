@@ -5527,10 +5527,7 @@ def _is_list(v):
 
     :return: True if the value is a @list, False if not.
     """
-    # Note: A value is a @list if all of these hold True:
-    # 1. It is an Object.
-    # 2. It has the @list property.
-    return _is_object(v) and '@list' in v
+    return _is_object(v) and v.get('@list', True)
 
 
 def _is_graph(v):
