@@ -3447,9 +3447,8 @@ class JsonLdProcessor:
                 rval['@type'] = type_
         return rval
 
-    def _create_node_map(
-            self, input_, graph_map, active_graph, issuer,
-            active_subject=None, active_property=None, list_=None):
+    def _create_node_map(self, input_, graph_map, active_graph, issuer,
+        active_subject=None, active_property=None, list_=None):
         """
         Recursively flattens the subjects in the given JSON-LD expanded
         input into a node map.
@@ -3462,133 +3461,92 @@ class JsonLdProcessor:
         :param active_property: property within current node.
         :param list_: the list to append to, None for none.
         """
-        # recurse through array
+        # Recursively process array
         if _is_array(input_):
             for e in input_:
                 self._create_node_map(e, graph_map, active_graph, issuer, active_subject, active_property, list_)
             return
 
-        # Note: At this point, input must be a subject.
-
-        # create new subject or merge into existing one
-        subject_node = graph_map.setdefault(active_graph, {}).get(active_subject) if _is_string(active_subject) else None
-
-        # spec requires @type to be labeled first, so assign identifiers early
-        if '@type' in input_:
-            for type_ in input_['@type']:
-                if type_.startswith('_:'):
-                    issuer.get_id(type_)
-
-        # add values to list
-        if _is_value(input_):
-            if '@type' in input_:
-                type_ = input_['@type']
-                # relabel @type blank node
-                if type_.startswith('_:'):
-                    type_ = input_['@type'] = issuer.get_id(type_)
-            if list_:
-                list_['@list'].append(input_)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, input_,
-                    {'propertyIsArray': True, 'allowDuplicate': False})
+        # Handle @graph (named graph)
+        if _is_graph(input_):
+            graph_name = input_.get('@id', '@default')
+            graph_map.setdefault(graph_name, {})
+            self._create_node_map(input_.get('@graph', []), graph_map, graph_name, issuer)
             return
 
-        if _is_list(input_):
-            o = {'@list': []}
-            self._create_node_map(
-                input_['@list'], graph_map, active_graph, issuer, active_subject, active_property, o)
-            if list_:
-                list_['@list'].append(o)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, o,
-                    {'propertyIsArray': True, 'allowDuplicate': True})
-            return
+        # input_ is a subject
+        # Get or create the subject ID
+        if active_subject is None:
+            if '@id' in input_:
+                subject_id = input_['@id']
+                if subject_id is not None and subject_id.startswith('_:'):
+                    subject_id = issuer.get_id(subject_id)
+            else:
+                subject_id = issuer.get_id()
+        else:
+            subject_id = active_subject
 
-        id_ = input_.get('@id')
-        if _is_bnode(input_):
-            id_ = issuer.get_id(id_)
+        # Get or create the subject map for the active graph
+        graph_map.setdefault(active_graph, {})
+        subject_map = graph_map[active_graph]
+    
+        # Get or create the subject in the subject map
+        if subject_id not in subject_map:
+            subject_map[subject_id] = {'@id': subject_id}
+        else:
+            if '@id' not in subject_map[subject_id]:
+                subject_map[subject_id]['@id'] = subject_id
 
-        # create new subject or merge into existing one
-        node = graph_map.setdefault(active_graph, {}).setdefault(id_, {'@id': id_})
-
-        if _is_object(active_subject):
-            # reverse property relationship
+        # If active_subject is set, add reference
+        if active_subject is not None:
             JsonLdProcessor.add_value(
-                node, active_property, active_subject,
-                {'propertyIsArray': True, 'allowDuplicate': False})
-        elif active_property:
-            reference = {'@id': id_}
-            if list_:
-                list_['@list'].append(reference)
-            elif subject_node:
-                JsonLdProcessor.add_value(
-                    subject_node, active_property, reference,
-                    {'propertyIsArray': True, 'allowDuplicate': False})
+                subject_map[subject_id], active_property, {'@id': subject_id},
+                {'propertyIsArray': True})
+            return
 
-        for property, objects in sorted(input_.items()):
-            # skip @id
-            if property == '@id':
+        # Process each property in the subject
+        for property_, values in sorted(input_.items()):
+            if property_ == '@id':
                 continue
 
-            # handle reverse properties
-            if property == '@reverse':
-                referenced_node = {'@id': id_}
-                reverse_map = input_['@reverse']
-                for reverse_property, items in reverse_map.items():
-                    for item in items:
-                        self._create_node_map(
-                            item, graph_map, active_graph, issuer,
-                            active_subject=referenced_node,
-                            active_property=reverse_property)
+            # Handle @graph (embedded graph)
+            if property_ == '@graph':
+                for graph_entry in JsonLdProcessor.arrayify(values):
+                    graph_name = graph_entry.get('@id', '@default')
+                    graph_map.setdefault(graph_name, {})
+                    self._create_node_map(graph_entry, graph_map, graph_name, issuer)
                 continue
 
-            # recurse into active_graph
-            if property == '@graph':
-                # add graph subjects map entry
-                graph_map.setdefault(id_, {})
-                g = active_graph if active_graph == '@merged' else id_
-                self._create_node_map(objects, graph_map, g, issuer)
+            # Handle @list
+            if _is_list({'@list': values}):
+                # values is the @list object
+                self._create_node_map(
+                    values.get('@list', []), graph_map, active_graph, issuer,
+                    subject_id, property_, list_=[])
                 continue
 
-            # recurse into included
-            if property == '@included':
-                self._create_node_map(objects, graph_map, active_graph, issuer)
-                continue
-
-            # copy non-@type keywords
-            if property != '@type' and _is_keyword(property):
-                if property == '@index' and '@index' in node \
-                    and (input_['@index'] != node['@index'] or
-                         input_['@index']['@id'] != node['@index']['@id']):
-                    raise JsonLdError(
-                        'Invalid JSON-LD syntax; conflicting @index property '
-                        ' detected.', 'jsonld.SyntaxError',
-                        {'node': node}, code='conflicting indexes')
-                node[property] = input_[property]
-                continue
-
-            # if property is a bnode, assign it a new id
-            if property.startswith('_:'):
-                property = issuer.get_id(property)
-
-            # ensure property is added for empty arrays
-            if len(objects) == 0:
-                JsonLdProcessor.add_value(
-                    node, property, [], {'propertyIsArray': True})
-                continue
-
-            for o in objects:
-                if property == '@type':
-                    # rename @type blank nodes
-                    o = issuer.get_id(o) if o.startswith('_:') else o
+            # Handle regular properties
+            for value in JsonLdProcessor.arrayify(values):
+                if _is_list(value):
+                    # Handle embedded list
+                    self._create_node_map(
+                        value.get('@list', []), graph_map, active_graph, issuer,
+                        subject_id, property_, list_=[])
+                elif _is_graph(value):
+                    # Handle embedded graph
+                    graph_name = value.get('@id', '@default')
+                    graph_map.setdefault(graph_name, {})
+                    self._create_node_map(value, graph_map, graph_name, issuer)
+                elif _is_value(value) or _is_subject_reference(value):
+                    # Add value directly
                     JsonLdProcessor.add_value(
-                        node, property, o,
-                        {'propertyIsArray': True, 'allowDuplicate': False})
+                        subject_map[subject_id], property_, value,
+                        {'propertyIsArray': True})
                 else:
-                    self._create_node_map(o, graph_map, active_graph, issuer,
-                        active_subject=id_, active_property=property)
+                    # Recursively process nested subject
+                    self._create_node_map(
+                        value, graph_map, active_graph, issuer,
+                        subject_id, property_, list_=None)
 
     def _merge_node_map_graphs(self, graph_map):
         """
