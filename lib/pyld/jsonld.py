@@ -5301,18 +5301,15 @@ class JsonLdProcessor:
 
         :return: a clone (child) of the active context.
         """
-        child = {
-            'mappings': dict(active_ctx['mappings'])
-        }
-        if '@base' in active_ctx:
-            child['@base'] = active_ctx['@base']
+        # Create a shallow copy of the context
+        rval = dict(active_ctx)
+        # Deep copy the mappings since they can be modified
+        rval['mappings'] = copy.deepcopy(active_ctx['mappings'])
+        # If there's a previousContext, reference it (don't clone)
+        # as it's used to revert to a previous state
         if 'previousContext' in active_ctx:
-            child['previousContext'] = active_ctx['previousContext']
-        if '@language' in active_ctx:
-            child['@language'] = active_ctx['@language']
-        if '@vocab' in active_ctx:
-            child['@vocab'] = active_ctx['@vocab']
-        return child
+            rval['previousContext'] = active_ctx['previousContext']
+        return rval
 
 class JsonLdError(Exception):
     """
