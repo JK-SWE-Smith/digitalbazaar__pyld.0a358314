@@ -3607,14 +3607,14 @@ class JsonLdProcessor:
                 merged_node = merged[id_]
                 for property, values in sorted(node.items()):
                     if property != '@type' and _is_keyword(property):
-                        # copy keywords
-                        merged_node[property] = values
-                    else:
                         # merge objects
                         for value in values:
                             JsonLdProcessor.add_value(
                                 merged_node, property, value,
                                 {'propertyIsArray': True, 'allowDuplicate': False})
+                    else:
+                        # copy keywords
+                        merged_node[property] = values
         return merged
 
     def _match_frame(self, state, subjects, frame, parent, property):
