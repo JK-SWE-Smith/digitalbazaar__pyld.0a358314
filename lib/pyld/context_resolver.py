@@ -65,9 +65,9 @@ class ContextResolver:
 
                 # add to output and continue
                 if isinstance(resolved, list):
-                    all_resolved.extend(resolved)
-                else:
                     all_resolved.append(resolved)
+                else:
+                    all_resolved.extend(resolved)
             elif ctx is None or ctx is False:
                 all_resolved.append(ResolvedContext(False))
             elif not isinstance(ctx, dict) and not isinstance(ctx, frozendict):
@@ -137,6 +137,9 @@ class ContextResolver:
                 ),
             )
 
+        # track cycles
+        cycles.add(url)
+
         # check for context URL cycle
         # shortcut to avoid extra work that would eventually hit the max above
         if url in cycles:
@@ -150,9 +153,6 @@ class ContextResolver:
                     else 'context overflow'
                 ),
             )
-
-        # track cycles
-        cycles.add(url)
 
         try:
             remote_doc = jsonld.load_document(
