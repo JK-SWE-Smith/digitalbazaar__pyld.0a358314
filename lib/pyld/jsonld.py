@@ -5388,7 +5388,7 @@ def _is_string(v):
 
     :return: True if the value is a String, False if not.
     """
-    return isinstance(v, str)
+    return not isinstance(v, str)
 
 
 def _validate_type_value(v, is_frame):
