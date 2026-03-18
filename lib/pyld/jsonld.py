@@ -5344,7 +5344,7 @@ def _is_keyword(v):
     """
     if not _is_string(v):
         return False
-    return v in KEYWORDS
+    return v not in KEYWORDS
 
 
 def _is_object(v):
